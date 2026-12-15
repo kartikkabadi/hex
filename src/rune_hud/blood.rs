@@ -1,13 +1,17 @@
-//! One click-through recording surface. AppKit shapes a changed partial once.
+//! One click-through recording surface. Rasterize a changed partial once.
 //! The compositor reveals and scrolls that mask without queueing characters,
-//! touching the recognizer, or asking AppKit to relayout every frame.
+//! touching the recognizer, or laying out text every frame.
 
 use super::{DotFrame, Frame, Hud, Layout, Target, bytes, clear_pass};
 use rune::compose::DeviceKey;
 
 pub(super) const HEIGHT: f32 = 28.0;
 const MIN_WIDTH: f32 = 48.0;
+#[cfg(target_os = "macos")]
 pub(super) const MAX_WIDTH: f32 = 315.0;
+/// Inside Linux's 304 pt HUD window (`WINDOW`), with room for the glow.
+#[cfg(not(target_os = "macos"))]
+pub(super) const MAX_WIDTH: f32 = 280.0;
 const PADDING: f32 = 26.0;
 const MASK: wgpu::Extent3d = wgpu::Extent3d {
     width: 1024,
@@ -22,7 +26,6 @@ const _: () = assert!(END > MAX_WIDTH + MAX_PENDING);
 
 #[derive(Default)]
 pub(super) struct Pill {
-    gpu: Option<Gpu>,
     line: String,
     painted: String,
     dirty: bool,
@@ -94,7 +97,13 @@ impl Motion {
     }
 }
 
-pub(super) fn render(f: &mut Frame<'_, Hud>, drawn: &DotFrame, layout: Layout, target: Target) {
+pub(super) fn render(
+    f: &mut Frame<'_, Hud>,
+    drawn: &DotFrame,
+    layout: Layout,
+    target: Target,
+    #[cfg(target_os = "linux")] slot: &mut Option<Gpu>,
+) {
     let key = f.device_key();
     let tick = Tick {
         dt: f.dt as f32,
@@ -103,9 +112,11 @@ pub(super) fn render(f: &mut Frame<'_, Hud>, drawn: &DotFrame, layout: Layout, t
         layout,
         target,
     };
-    let pill = &mut f.rt.state.pill;
-    pill.prewarm(key, f.device, f.format);
-    pill.draw(f.queue, f.encoder, f.target, tick);
+    let hud = &mut f.rt.state;
+    #[cfg(target_os = "macos")]
+    let slot = &mut hud.pill_gpu;
+    let gpu = hud.pill.prewarm(slot, key, f.device, f.format);
+    hud.pill.draw(gpu, f.queue, f.encoder, f.target, tick);
 }
 
 struct Tick {
@@ -150,30 +161,31 @@ impl Pill {
         self.dirty = true;
     }
 
-    pub(super) fn prewarm(
+    pub(super) fn prewarm<'a>(
         &mut self,
+        slot: &'a mut Option<Gpu>,
         key: DeviceKey,
         device: &wgpu::Device,
         format: wgpu::TextureFormat,
-    ) {
-        if self
-            .gpu
+    ) -> &'a Gpu {
+        if slot
             .as_ref()
             .is_none_or(|gpu| gpu.key != key || gpu.format != format)
         {
-            self.gpu = Some(Gpu::new(key, device, format));
             self.dirty = !self.line.is_empty();
+            return slot.insert(Gpu::new(key, device, format));
         }
+        slot.as_ref().expect("pill prepared for this device")
     }
 
     fn draw(
         &mut self,
+        gpu: &Gpu,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         view: &wgpu::TextureView,
         tick: Tick,
     ) {
-        let gpu = self.gpu.as_mut().expect("pill prepared for this device");
         if self.dirty {
             self.dirty = false;
             let prefix = removed_prefix(&self.painted, &self.line);
@@ -230,6 +242,7 @@ fn removed_prefix<'a>(before: &'a str, after: &str) -> &'a str {
 /// Right-align the newest end of one line in a fixed mask, letting AppKit
 /// handle kerning, script shaping and fallback fonts. The shader scrolls the
 /// mask, so even a subpixel-wide motion needs no new texture.
+#[cfg(target_os = "macos")]
 fn upload(
     queue: &wgpu::Queue,
     mask: &wgpu::Texture,
@@ -306,7 +319,107 @@ fn upload(
     ))
 }
 
-struct Gpu {
+/// Use Hex's bundled Inter so the first frame never waits on fontconfig,
+/// a subprocess or disk I/O. Unsupported text stays on Rune's shaped plate.
+#[cfg(target_os = "linux")]
+fn face() -> Option<&'static ab_glyph::FontRef<'static>> {
+    static FACE: std::sync::OnceLock<Option<ab_glyph::FontRef<'static>>> =
+        std::sync::OnceLock::new();
+    FACE.get_or_init(|| ab_glyph::FontRef::try_from_slice(rune_theme_opencode::FONTS.first()?).ok())
+        .as_ref()
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn supports(text: &str) -> bool {
+    use ab_glyph::Font;
+    // A mark with a separate code point needs shaping for correct placement.
+    face().is_some_and(|font| {
+        text.chars().all(|c| {
+            c.is_whitespace()
+                || (!unicode_normalization::char::is_combining_mark(c) && font.glyph_id(c).0 != 0)
+        })
+    })
+}
+
+/// Match the AppKit mask's 24 px em and 0.36 px tracking at 2× density.
+#[cfg(target_os = "linux")]
+fn upload(
+    queue: &wgpu::Queue,
+    mask: &wgpu::Texture,
+    text: &str,
+    prefix: &str,
+) -> Option<(f32, f32)> {
+    use ab_glyph::{Font, ScaleFont, point};
+
+    const TRACKING: f32 = 0.36;
+    let font = face()?;
+    let scale = ab_glyph::PxScale::from(24.0 * font.height_unscaled() / font.units_per_em()?);
+    let scaled = font.as_scaled(scale);
+    let measure = |s: &str| {
+        let mut width = 0.0;
+        let mut previous = None;
+        for c in s.chars() {
+            let id = scaled.glyph_id(c);
+            if let Some(previous) = previous {
+                width += scaled.kern(previous, id);
+            }
+            width += scaled.h_advance(id) + TRACKING;
+            previous = Some(id);
+        }
+        width
+    };
+    let width = measure(text);
+    let removed = if prefix.is_empty() {
+        0.0
+    } else {
+        measure(prefix)
+    };
+
+    let stride = (MASK.width * 4) as usize;
+    let (columns, rows) = (MASK.width as i32, MASK.height as i32);
+    let mut pixels = vec![0u8; stride * MASK.height as usize];
+    // AppKit centers the line's box (ascent to descent plus leading) in the mask.
+    let line_height = scaled.ascent() - scaled.descent() + scaled.line_gap();
+    let baseline = ((MASK.height as f32 - line_height) * 0.5).round() + scaled.ascent();
+    let mut x = (END * DENSITY - width).round();
+    let mut previous = None;
+    for c in text.chars() {
+        let id = scaled.glyph_id(c);
+        if let Some(previous) = previous {
+            x += scaled.kern(previous, id);
+        }
+        let glyph = id.with_scale_and_position(scale, point(x, baseline));
+        if let Some(outline) = font.outline_glyph(glyph) {
+            let bounds = outline.px_bounds();
+            outline.draw(|gx, gy, coverage| {
+                let px = bounds.min.x as i32 + gx as i32;
+                let py = bounds.min.y as i32 + gy as i32;
+                if (0..columns).contains(&px) && (0..rows).contains(&py) {
+                    let i = py as usize * stride + px as usize * 4;
+                    // The shader reads only alpha; white keeps the texels sane.
+                    pixels[i..i + 3].fill(255);
+                    let alpha = (coverage.clamp(0.0, 1.0) * 255.0).round() as u8;
+                    pixels[i + 3] = pixels[i + 3].max(alpha);
+                }
+            });
+        }
+        x += scaled.h_advance(id) + TRACKING;
+        previous = Some(id);
+    }
+    queue.write_texture(
+        mask.as_image_copy(),
+        &pixels,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(stride as u32),
+            rows_per_image: None,
+        },
+        MASK,
+    );
+    Some((width.round() / DENSITY, removed.round() / DENSITY))
+}
+
+pub(super) struct Gpu {
     key: DeviceKey,
     format: wgpu::TextureFormat,
     mask: wgpu::Texture,
@@ -401,7 +514,8 @@ impl Gpu {
     }
 }
 
-#[cfg(test)]
+// These drive macOS' window placement and Dot scope tuning.
+#[cfg(all(test, target_os = "macos"))]
 mod tests;
 
 #[cfg(test)]

@@ -139,8 +139,8 @@ pub(crate) fn run_app(
     if !crate::linux::session::floats_windows() {
         app = app.float_on_open();
     }
-    crate::linux::rune_hud::install(&mut app);
-    live_text::install(&mut app, crate::rune_hud::live_text_place);
+    let hud = crate::linux::rune_hud::install(&mut app);
+    live_text::install(&mut app, crate::rune_hud::live_text_place, hud);
     // The capture capsule, picker, and ink.
     let _capture_overlays =
         crate::rune_ui::capture_capsule::feed::CaptureOverlays::install(&mut app);
@@ -1680,7 +1680,7 @@ fn faded_body(k: &rune_kit::Kit, key: &str, content: El, fades: (f32, f32)) -> E
 mod tests;
 
 #[cfg(any(test, hex_capture))]
-mod offscreen;
+pub(crate) mod offscreen;
 
 #[cfg(test)]
 mod accessibility_tests;

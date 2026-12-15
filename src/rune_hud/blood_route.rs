@@ -4,7 +4,9 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::{Frame, Hud, HudSender, IndicatorPosition, blood, dot_scope, hud_placement};
+#[cfg(target_os = "macos")]
+use super::{Frame, blood, dot_scope, hud_placement};
+use super::{Hud, HudSender, IndicatorPosition};
 use crate::transcription::engine::Partial;
 
 /// Odd generations route previews to this pill. Closing a route invalidates
@@ -41,8 +43,15 @@ pub(super) fn preview_suffix(stable: &str, tentative: &str) -> String {
 /// The scrolling mask reveals from the right. Keep the existing bidirectional
 /// plate for RTL text, clearing a prior left-to-right hypothesis in the pill.
 fn inline_text(partial: &Partial) -> Option<String> {
-    (!crate::rune_ui::live_text::is_right_to_left(&partial.stable, &partial.tentative))
-        .then(|| preview_suffix(&partial.stable, &partial.tentative))
+    if crate::rune_ui::live_text::is_right_to_left(&partial.stable, &partial.tentative) {
+        return None;
+    }
+    let text = preview_suffix(&partial.stable, &partial.tentative);
+    #[cfg(target_os = "linux")]
+    if !super::blood::supports(&text) {
+        return None;
+    }
+    Some(text)
 }
 
 impl HudSender {
@@ -62,28 +71,51 @@ impl HudSender {
 }
 
 fn enabled(position: IndicatorPosition) -> bool {
-    position == IndicatorPosition::Bottom
-        && crate::labs::live_text()
+    // macOS keeps the pill for the bottom edge, where it grows out of the
+    // Dock's side. Linux centers the HUD on either edge, so both take it.
+    #[cfg(target_os = "macos")]
+    let edge = position == IndicatorPosition::Bottom;
+    #[cfg(not(target_os = "macos"))]
+    let edge = matches!(position, IndicatorPosition::Top | IndicatorPosition::Bottom);
+    edge && crate::labs::live_text()
         && !crate::labs::classic_indicator()
         && !crate::labs::liquid_glass_hud()
         && !crate::labs::notch_indicator()
         && !crate::labs::indicator_follows_mouse()
 }
 
+#[cfg(target_os = "macos")]
 pub(super) fn prewarm(f: &mut Frame<'_, Hud>) {
     // Rune's hidden prewarm precedes the HUD's first real placement.
     if !f.rt.state.model.active() && enabled(crate::app_settings::indicator_position()) {
         let key = f.device_key();
-        f.rt.state.pill.prewarm(key, f.device, f.format);
+        let hud = &mut f.rt.state;
+        hud.pill.prewarm(&mut hud.pill_gpu, key, f.device, f.format);
     }
 }
 
 impl Hud {
     pub(super) fn pill_layout(&self) -> bool {
-        self.is_shown()
-            && !self.model.is_demo()
-            && self.model.tuning().placement == dot_scope::Placement::Below
-            && enabled(self.position)
+        // Only macOS' Dot scope has a placement (the pill replaces the dots
+        // drawn below the notch); Linux always draws its dots in the plate.
+        #[cfg(target_os = "macos")]
+        let below = self.model.tuning().placement == dot_scope::Placement::Below;
+        #[cfg(not(target_os = "macos"))]
+        let below = true;
+        self.is_shown() && !self.model.is_demo() && below && enabled(self.position)
+    }
+
+    /// macOS routes during placement. Linux routes before drawing each frame.
+    /// Keep routing through key-up so late words never flash on the plate.
+    pub(super) fn route_pill(&mut self) -> bool {
+        if !self.pill_layout() {
+            if self.inline.generation().is_some() {
+                self.reset_pill();
+            }
+            return false;
+        }
+        self.inline.set(true);
+        true
     }
 
     pub(super) fn recording_pill(&self) -> bool {
@@ -109,16 +141,11 @@ impl Hud {
 
     /// Keep the last preview and the same surface through processing.
     /// Dismissal or a new recording clears it.
+    #[cfg(target_os = "macos")]
     pub(super) fn place_pill(&mut self, content: &mut hud_placement::Content, dock: f64) -> f64 {
-        // Keep routing through key-up. A late hypothesis is discarded by
-        // preview_words instead of flashing on the standalone plate.
-        if !self.pill_layout() {
-            if self.inline.generation().is_some() {
-                self.reset_pill();
-            }
+        if !self.route_pill() {
             return crate::labs::hud_bottom_gap();
         }
-        self.inline.set(true);
         content.plate = (f64::from(blood::MAX_WIDTH), f64::from(blood::HEIGHT));
         if crate::labs::hud_height() {
             return crate::labs::hud_bottom_gap();
@@ -133,7 +160,9 @@ impl Hud {
 mod tests {
     use super::*;
     use crate::app_settings::LabsSettings;
-    use crate::rune_hud::{HudEvent, WINDOW, tests::hud};
+    #[cfg(target_os = "macos")]
+    use crate::rune_hud::WINDOW;
+    use crate::rune_hud::{HudEvent, tests::hud};
 
     #[test]
     fn suffix_preserves_spacing_and_unicode() {
@@ -147,6 +176,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
     fn content() -> hud_placement::Content {
         hud_placement::Content {
             window: (WINDOW.0.into(), WINDOW.1.into()),
@@ -157,6 +187,7 @@ mod tests {
 
     #[test]
     fn inline_previews_end_without_waiting_and_never_cross_recordings() {
+        let _reset = crate::rune_hud::tests::ResetHudLabs;
         crate::labs::apply(&LabsSettings {
             live_text: true,
             ..Default::default()
@@ -166,7 +197,7 @@ mod tests {
         let route = state.inline.clone();
         assert_eq!(route.generation(), None);
         state.handle(HudEvent::Started);
-        state.place_pill(&mut content(), 0.0);
+        state.route_pill();
         let first = route.generation().unwrap();
         assert!(state.recording_pill());
         state.accept_preview(first, "previous");
@@ -185,17 +216,17 @@ mod tests {
             state.accept_preview(first, "previous");
         }
         state.handle(HudEvent::Holding(true));
-        state.place_pill(&mut content(), 0.0);
+        state.route_pill();
         assert_eq!(route.generation(), Some(first));
         state.handle(HudEvent::Finishing);
-        state.place_pill(&mut content(), 0.0);
+        state.route_pill();
         assert!(!state.recording_pill());
         assert_eq!(route.generation(), Some(first));
         state.accept_preview(first, "late");
         assert_eq!(state.pill.line(), "previous");
         state.handle(HudEvent::Submitted { job_id: 1 });
         state.handle(HudEvent::Started);
-        state.place_pill(&mut content(), 0.0);
+        state.route_pill();
         assert_ne!(route.generation().unwrap(), first);
         state.accept_preview(route.generation().unwrap(), "new");
         state.accept_preview(first, "previous");
@@ -203,13 +234,72 @@ mod tests {
         state.handle(HudEvent::JobCompleted { job_id: 1 });
         assert!(state.recording_pill());
         state.handle(HudEvent::DemoVoice);
-        state.place_pill(&mut content(), 0.0);
+        state.route_pill();
         assert!(!state.recording_pill());
         assert_eq!(route.generation(), None);
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_routes_both_edges_and_clears_on_hide_or_switch() {
+        let _reset = crate::rune_hud::tests::ResetHudLabs;
+        let mut labs = LabsSettings {
+            live_text: true,
+            ..Default::default()
+        };
+        crate::labs::apply(&labs);
+        for edge in [IndicatorPosition::Top, IndicatorPosition::Bottom] {
+            let mut state = hud(true);
+            state.position = edge;
+            state.handle(HudEvent::Started);
+            assert!(state.route_pill());
+            let first = state.inline.generation().unwrap();
+            state.accept_preview(first, "Caffè");
+            assert_eq!(state.pill.line(), "Caffè");
+            state.position = IndicatorPosition::Hidden;
+            assert!(!state.route_pill());
+            assert_eq!(state.inline.generation(), None);
+            assert!(state.pill.line().is_empty());
+            state.position = edge;
+            assert!(state.route_pill());
+            state.accept_preview(first, "stale");
+            assert!(state.pill.line().is_empty());
+            state.hide();
+            assert!(!state.route_pill());
+            assert_eq!(state.inline.generation(), None);
+        }
+        let mut state = hud(true);
+        state.handle(HudEvent::Started);
+        assert!(state.route_pill());
+        labs.classic_indicator = true;
+        crate::labs::apply(&labs);
+        assert!(!state.route_pill());
+        assert_eq!(state.inline.generation(), None);
+        crate::labs::apply(&LabsSettings::default());
+        assert!(!state.route_pill());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_routes_missing_glyphs_to_the_shaped_plate() {
+        let words = |text: &str| {
+            inline_text(&Partial {
+                tentative: text.into(),
+                ..Default::default()
+            })
+        };
+        assert_eq!(
+            words("Caffè κόσμος світ").as_deref(),
+            Some("Caffè κόσμος світ")
+        );
+        assert_eq!(words("今日"), None);
+        assert_eq!(words("Cafe\u{301}"), None);
+    }
+
+    #[cfg(target_os = "macos")]
     #[test]
     fn bottom_only_respects_alternate_huds_dock_and_height_override() {
+        let _reset = crate::rune_hud::tests::ResetHudLabs;
         let mut labs = LabsSettings {
             live_text: true,
             ..Default::default()
@@ -247,7 +337,7 @@ mod tests {
         ] {
             crate::labs::apply(&alternate);
             assert!(!state.recording_pill());
-            state.place_pill(&mut content(), 0.0);
+            state.route_pill();
             assert_eq!(state.inline.generation(), None);
         }
     }

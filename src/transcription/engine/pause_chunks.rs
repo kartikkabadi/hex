@@ -44,6 +44,11 @@ const MAX_IN_FLIGHT_RELEASE_ATTEMPTS: usize = 3;
 const CHUNK_LEAD_IN_SAMPLES: usize = 1_600;
 /// Maximum quiet tail sent to the decoder (80 ms at 16 kHz).
 const CHUNK_TAIL_SAMPLES: usize = 1_280;
+/// The shortest unsealed piece an offline preview reads (1.5 s at 16 kHz).
+/// Parakeet v3 tells the language from the audio alone, and on less than
+/// this it often reads the opening words of a non-English dictation as
+/// English before correcting itself.
+const PREVIEW_MIN_PIECE_SAMPLES: usize = 24_000;
 
 /// One capture's background pause-chunk pre-encoder.
 ///
@@ -151,8 +156,18 @@ impl PauseChunks {
         self.speculate = true;
     }
 
-    pub(crate) fn enable_preview(&mut self) {
+    /// Practice can use Nano's existing speculation. Only explicit Live text
+    /// opt-in may start extra offline Parakeet decodes during a recording.
+    pub(crate) fn enable_preview(&mut self, live_text: bool) -> bool {
+        use crate::transcription::models::TranscriptionModelId::{ParakeetV2, ParakeetV3};
+        let parakeet = cfg!(target_os = "linux")
+            && live_text
+            && matches!(self.selection.model, ParakeetV2 | ParakeetV3);
+        if !self.speculate && !parakeet {
+            return false;
+        }
         self.partials = Some(super::Partials::default());
+        true
     }
 
     pub(crate) fn take_preview(&mut self) -> Option<super::Partial> {
@@ -190,7 +205,7 @@ impl PauseChunks {
         let samples = recorded[self.sealed_end..cut].to_vec();
         let screen_terms = (self.screen_terms)();
         let attempt = self.preview.take().filter(|attempt| {
-            let matches = attempt.end == cut && attempt.terms == screen_terms;
+            let matches = self.speculate && attempt.end == cut && attempt.terms == screen_terms;
             if !matches {
                 attempt.cancel.cancel();
             }
@@ -232,6 +247,18 @@ impl PauseChunks {
 
     fn preview_speech(&mut self, recorded: &[f32]) {
         if !self.speculate {
+            // At most one reading per half second of new audio. Leave the
+            // worker free for sealed chunks and cancel on cut or key-up.
+            if self.partials.is_some()
+                && self.segmenter.speaking()
+                && self.in_flight.load(Ordering::Acquire) == 0
+                && recorded.len() >= self.sealed_end + PREVIEW_MIN_PIECE_SAMPLES
+                && recorded.len() >= self.preview_end.max(self.sealed_end) + 8_000
+                && !super::dictation_transcribing()
+            {
+                self.cancel_preview();
+                self.submit_preview(recorded, recorded.len(), false);
+            }
             return;
         }
         if self.release {
@@ -347,8 +374,8 @@ impl PauseChunks {
     /// pause can submit a chunk, and take_usable rejects any prefix past
     /// the actual finish if the capture ended early.
     pub(crate) fn prepare_release(&mut self, recorded: &[f32]) -> bool {
+        self.partials = None;
         if self.speculate {
-            self.partials = None;
             // In fast mode, a pause already half open before key-up has a
             // decode running at the ordinary cut; confirm that cut once it
             // completes Nano's release pause. In safe mode, `expect_end()`'s
@@ -373,6 +400,7 @@ impl PauseChunks {
             self.preview_release(recorded, true);
             true
         } else {
+            self.cancel_preview();
             false
         }
     }
@@ -381,6 +409,11 @@ impl PauseChunks {
     /// by the finished clip when 10 ms half-frame silence confirmation ends
     /// before the segmenter's 20 ms frame boundary completes.
     pub(crate) fn claim_release_preview(&mut self, samples: &[f32]) {
+        // Some stops (including the duration limit) skip prepare_release.
+        if !self.speculate {
+            self.cancel_preview();
+            return;
+        }
         if !self.release || self.segmenter.quiet_frames() < 3 {
             return;
         }
@@ -564,6 +597,14 @@ pub(super) fn handle_chunk(
     // when interrupted by the real cut or by key-up.
     if chunk.preview {
         let samples = trim_leading_silence(trim_trailing_silence(chunk.samples));
+        // A long pause before the first word must not count towards
+        // Parakeet's language detection window. Trim on the worker only.
+        use crate::transcription::models::TranscriptionModelId::{ParakeetV2, ParakeetV3};
+        if matches!(chunk.selection.model, ParakeetV2 | ParakeetV3)
+            && samples.len() < PREVIEW_MIN_PIECE_SAMPLES
+        {
+            return;
+        }
         let started = Instant::now();
         let result = run_chunk(&chunk.selection, samples, &chunk.cancel);
         tracing::debug!(
@@ -1065,6 +1106,9 @@ impl Worker {
         job.finish(result);
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod parakeet_tests;
 
 #[cfg(test)]
 mod tests {

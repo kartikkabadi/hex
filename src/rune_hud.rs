@@ -11,15 +11,19 @@
 //!
 //! The Sounds sheet draws its preview of the HUD with the same [`Painter`].
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod blood;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod blood_route;
 pub(crate) mod classic;
 /// Where the HUD sits beside the meeting capsules and Annotate's surfaces.
 mod dock;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) mod dot_scope;
+#[cfg(not(target_os = "macos"))]
+mod gpu_slot;
+#[cfg(not(target_os = "macos"))]
+use gpu_slot::{GpuSlot, release_painter};
 mod hover_lock;
 #[cfg(any(target_os = "macos", test))]
 pub(crate) use hover_lock::pointer_over_hud;
@@ -108,7 +112,7 @@ pub(super) fn plate_height() -> f32 {
 #[derive(Clone)]
 pub(crate) struct HudSender {
     overlay: OverlayHandle<Hud>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     inline: blood_route::Route,
     /// Whether a capture is active, so an older job's failure never covers
     /// a newer recording's live notice.
@@ -358,9 +362,11 @@ impl HudPresence {
 /// The overlay's state: the model and what it last drew.
 pub(crate) struct Hud {
     model: IndicatorModel,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     pill: blood::Pill,
     #[cfg(target_os = "macos")]
+    pill_gpu: Option<blood::Gpu>,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     inline: blood_route::Route,
     classic: classic::ClassicModel,
     in_classic: bool,
@@ -492,7 +498,7 @@ impl Hud {
 
     fn handle(&mut self, event: HudEvent) {
         let starts = matches!(&event, HudEvent::Started);
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         if starts {
             self.reset_pill();
         }
@@ -727,7 +733,7 @@ impl Hud {
     }
 
     fn dismiss(&mut self, fade: bool) {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         self.reset_pill();
         #[cfg(target_os = "windows")]
         {
@@ -833,7 +839,7 @@ fn prebuilt(device: &wgpu::Device, format: wgpu::TextureFormat, linear: bool) ->
 /// Adds the HUD's overlay to the app; send its events through the returned
 /// sender.
 pub(crate) fn install<S: 'static>(app: &mut rune::App<S>) -> HudSender {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     let inline = blood_route::Route::default();
     let animating = Arc::new(AtomicBool::new(false));
     #[cfg(target_os = "macos")]
@@ -883,9 +889,11 @@ pub(crate) fn install<S: 'static>(app: &mut rune::App<S>) -> HudSender {
         }),
         Hud {
             model,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             pill: blood::Pill::default(),
             #[cfg(target_os = "macos")]
+            pill_gpu: None,
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             inline: inline.clone(),
             classic: classic::ClassicModel::new(now),
             in_classic: false,
@@ -923,7 +931,7 @@ pub(crate) fn install<S: 'static>(app: &mut rune::App<S>) -> HudSender {
     overlay.update(move |hud, _| hud.this = Some(this));
     HudSender {
         overlay,
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         inline,
         recording: Arc::default(),
         #[cfg(target_os = "macos")]
@@ -1201,19 +1209,6 @@ struct HudCompositor {
     animating: Arc<AtomicBool>,
 }
 
-/// What the HUD draws with, shared so it can be let go of while the HUD is
-/// hidden (#1431).
-#[cfg(not(target_os = "macos"))]
-#[derive(Default)]
-struct GpuSlot {
-    painter: Option<(rune::compose::DeviceKey, Painter)>,
-    /// Bumped by every frame the painter draws, so a release thread drops it
-    /// only when the HUD drew nothing since it started.
-    generation: u64,
-    /// The generation a release thread already waits on.
-    releasing: Option<u64>,
-}
-
 /// The painter that draws `f`, made on its device, format, and blend space
 /// when `gpu` has none for them.
 fn painter<'a>(
@@ -1230,47 +1225,6 @@ fn painter<'a>(
         *gpu = Some((f.device_key(), painter));
     }
     &gpu.as_ref().expect("created above").1
-}
-
-impl HudCompositor {
-    /// Writes and draws the frame's dots; the lock keeps a pending release
-    /// from dropping the painter mid-frame.
-    #[cfg(not(target_os = "macos"))]
-    fn draw(&self, f: &mut Frame<'_, Hud>, drawn: &DotFrame, layout: Layout, target: Target) {
-        let mut gpu = self.gpu.lock().unwrap_or_else(|error| error.into_inner());
-        gpu.generation = gpu.generation.wrapping_add(1);
-        let painter = painter(&mut gpu.painter, f);
-        paint(painter, f, drawn, layout, target);
-    }
-}
-
-/// Lets go of the painter, and with its buffers, bind group and pipeline the
-/// GPU device they hold (#1431): Windows and Linux keep it for `PAINTER_IDLE`
-/// hidden, so the device frees once Rune's parked device also goes and a burst
-/// of dictations within that time reuses one painter. Both the compositor when
-/// the HUD stops drawing and a hide Rune never draws again call it.
-#[cfg(not(target_os = "macos"))]
-fn release_painter(gpu: &Arc<Mutex<GpuSlot>>) {
-    let mut slot = gpu.lock().unwrap_or_else(|error| error.into_inner());
-    let generation = slot.generation;
-    if slot.painter.is_none() || slot.releasing == Some(generation) {
-        return;
-    }
-    slot.releasing = Some(generation);
-    drop(slot);
-    let slot = gpu.clone();
-    let _ = std::thread::Builder::new()
-        .name("hud-release".into())
-        .spawn(move || {
-            std::thread::sleep(PAINTER_IDLE);
-            let mut slot = slot.lock().unwrap_or_else(|error| error.into_inner());
-            if slot.generation == generation {
-                slot.painter = None;
-            }
-            if slot.releasing == Some(generation) {
-                slot.releasing = None;
-            }
-        });
 }
 
 /// Writes the frame's dots through `painter` and draws them.
@@ -1311,6 +1265,8 @@ impl Compositor<Hud> for HudCompositor {
         let reduce = f.rt.reduced_motion();
         let target = Target::whole(f.size, f.rt.env().scale);
         if crate::labs::classic_indicator() {
+            #[cfg(target_os = "linux")]
+            f.rt.state.route_pill();
             #[cfg(target_os = "macos")]
             if f.rt.state.hover.zone_mounted()
                 || f.rt.state.hover.input_mode != rune::OverlayInput::None

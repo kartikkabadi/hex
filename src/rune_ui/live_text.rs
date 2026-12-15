@@ -206,7 +206,7 @@ pub(crate) type Place = fn() -> Spot;
 pub(crate) fn install<S: 'static>(
     app: &mut rune::App<S>,
     place: Place,
-    #[cfg(target_os = "macos")] hud: crate::rune_hud::HudSender,
+    #[cfg(any(target_os = "macos", target_os = "linux"))] hud: crate::rune_hud::HudSender,
 ) {
     let spec = OverlaySpec::new("Hex live text", SIZE, view)
         // Placed for real each time it appears.
@@ -229,9 +229,9 @@ pub(crate) fn install<S: 'static>(
     let _ = LIVE.set(overlay.clone());
     let _ = PLACE.set(place);
     crate::dictation::live_text::watch(move |partial| {
-        // The bottom pill takes the words directly. End a previous standalone
+        // The HUD pill takes the words directly. End a previous standalone
         // line if the placement changed, leaving any notice on its own plate.
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         let partial = if let Some(words) = partial
             && hud.route_words(words)
         {

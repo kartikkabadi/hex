@@ -416,6 +416,14 @@ Start/Stop, and operational errors. Changing a shortcut or a setting the
 listener reads at start temporarily stops listening and restores the previous
 running state after the edit.
 
+On X11 and Wayland, **Labs › Live text** shows provisional words inside the
+recording indicator at either edge of the screen. Rune displays right-to-left
+text and characters that need extra shaping or fonts on a separate overlay.
+With Parakeet v2 or v3, Hex waits for at least 1.5 seconds of audio after
+trimming silence, then updates at most twice a second while you speak.
+Releasing the shortcut cancels the preview. The final transcript still
+comes from the recorded clip and its completed pause chunks.
+
 Modes apply corrections, OpenCode rewriting, and transformations per
 application or website; the application picker lists `.desktop` entries. On
 X11, Hex reads the focused application from the active window's process name
