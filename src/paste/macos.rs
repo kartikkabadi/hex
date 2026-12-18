@@ -552,11 +552,8 @@ impl Paster {
                                     tracing::warn!(
                                         "nothing read the paste; left the dictation on the clipboard"
                                     );
-                                    if let Err(error) = write_clipboard_text(
-                                        &pb,
-                                        &paste.text,
-                                        TextEntry::Unread,
-                                    )
+                                    if let Err(error) =
+                                        write_clipboard_text(&pb, &paste.text, TextEntry::Unread)
                                     {
                                         tracing::warn!(%error, "could not leave the dictation on the clipboard");
                                     }

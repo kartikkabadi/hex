@@ -18,7 +18,7 @@ use rune_kit::{ControlSize, IconButton, IconButtonVariant, TextArea, TextInput};
 
 use super::controls::{
     ButtonKind, DESCRIPTION, Highlight, METRICS, Paint, button, card, note, page, section,
-    section_with, setting_row, switch,
+    section_with, setting_row,
 };
 use super::lists::{list_row, remove_button, source_list};
 use super::models::{self, Target};

@@ -258,7 +258,6 @@ struct WorkerState {
     /// Whether the dictation shortcut, rather than `hex dictation`, started
     /// the capture now recording (Labs › YOLO mode).
     started_by_shortcut: bool,
-    send_gate: Option<crate::dictation::yolo_mode::SendGate>,
 }
 
 impl WorkerState {
@@ -379,12 +378,8 @@ impl DictationWorker {
     /// or a `hex dictation` command. Only a shortcut's paste may send
     /// (Labs › YOLO mode).
     pub fn set_started_by_shortcut(&self, by_shortcut: bool) {
-        let gate = by_shortcut
-            .then(crate::dictation::yolo_mode::SendGate::begin)
-            .flatten();
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         state.started_by_shortcut = by_shortcut;
-        state.send_gate = gate;
     }
 
     #[cfg(hex_capture)]
@@ -475,11 +470,6 @@ impl DictationWorker {
         )
         .then(|| state.return_to.take())
         .flatten();
-        let send_gate = state
-            .send_gate
-            .take()
-            .filter(|_| matches!(target, TranscriptionTarget::Paste) && state.started_by_shortcut)
-            .map(|gate| gate.submitted(released_at.unwrap_or_else(Instant::now)));
         let (Some(engine), Some(jobs), Some(output)) =
             (&self.engine, &self.inference_jobs, &self.output_jobs)
         else {
@@ -492,6 +482,11 @@ impl DictationWorker {
         let language = selection.language.clone();
         let submitted_at = Instant::now();
         let audio_ms = clip.duration_ms();
+        let send_gate = (matches!(target, TranscriptionTarget::Paste) && state.started_by_shortcut)
+            .then(|| {
+                let released_at = released_at.unwrap_or_else(Instant::now);
+                crate::dictation::yolo_mode::SendGate::open_at(released_at)
+            });
         // Words on screen: keep the live stream when the model ignores
         // vocabulary, when a biased stream (Parakeet) compiled the capture's
         // exact screen terms at begin, or when a prompt model has none.
@@ -2066,7 +2061,6 @@ mod tests {
                 skipped: BTreeSet::new(),
                 return_to: None,
                 started_by_shortcut: false,
-                send_gate: None,
             })),
             inference_worker: None,
             processor_workers: Vec::new(),
