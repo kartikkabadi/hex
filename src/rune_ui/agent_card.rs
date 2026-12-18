@@ -129,7 +129,7 @@ pub(super) struct AgentCard {
     copied: Option<Copied>,
     /// Confirmation timer for `copied`.
     copy_timer: rune_kit::CopyButtonState,
-    /// Labs › New settings layout: the prompt the finished setup shows.
+    /// Labs › New settings window: the prompt the finished setup shows.
     pick: Option<Prompt>,
     error: Option<String>,
     cli_error: Option<String>,
@@ -407,9 +407,7 @@ pub(super) fn section(ui: &Ui, p: Paint) -> El {
             p.danger(),
         ));
     }
-    col()
-        .key("agent-card")
-        .gap(METRICS.label_gap)
+    super::controls::section_stack("agent-card", tune!(p, label_gap, METRICS.label_gap))
         .child(p.section_header(tr("Control with an agent"), header(state, p)))
         .child(body)
 }

@@ -498,7 +498,9 @@ pub fn run(shutdown: &'static AtomicBool, listener: ListenerConfig, hidden: bool
         .macos_window(native);
     // The first-run tour opens centred at one size; a tiling window manager
     // would otherwise stretch it to half the screen.
-    if !onboarding_completed {
+    // Local layout tuning needs to cross the inspector's docking threshold
+    // even when the isolated development profile hasn't finished the tour.
+    if !onboarding_completed && !cfg!(hex_live_knobs) {
         app = app.window_options(crate::rune_ui::fixed_window());
     }
     let window = app.handle();
@@ -558,6 +560,9 @@ pub fn run(shutdown: &'static AtomicBool, listener: ListenerConfig, hidden: bool
     crate::voice_remote::hud::install(&mut app, crate::rune_hud::live_text_place);
     #[cfg(hex_capture)]
     crate::rune_ui::paste_picker::install(&mut app);
+    if crate::labs::Feature::Translate.shipped() {
+        crate::rune_ui::translate::install(&mut app);
+    }
     // The capture capsule, picker, and ink.
     #[cfg(hex_capture)]
     let capture_overlays =
@@ -613,6 +618,8 @@ pub fn run(shutdown: &'static AtomicBool, listener: ListenerConfig, hidden: bool
     // will-terminate notification finishes there instead.
     DRAIN.set(move || {
         shutdown.store(true, Ordering::Relaxed);
+        #[cfg(hex_capture)]
+        crate::screenshots::shutdown();
         crate::meeting::watcher::wake();
         // The staged bundle swap is atomic and touches no meeting files, so
         // it goes first: it must never wait on a slow controller. A recording

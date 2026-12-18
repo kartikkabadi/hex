@@ -89,6 +89,8 @@ pub(super) struct Capabilities {
     /// Hex links its own `hex` onto PATH: General's Control with an agent
     /// installs the link and its sheet has a Command-line tool row (macOS).
     pub(super) cli_link: bool,
+    /// ScreenCaptureKit encoding, independent audio sources and movie delivery actions.
+    pub(super) recording_options: bool,
 }
 
 impl Capabilities {
@@ -115,6 +117,7 @@ impl Capabilities {
         meeting_import: false,
         airpods_direct_capture: true,
         cli_link: false,
+        recording_options: false,
     };
 
     pub(super) const MACOS: Self = Self {
@@ -140,6 +143,7 @@ impl Capabilities {
         meeting_import: true,
         airpods_direct_capture: false,
         cli_link: true,
+        recording_options: true,
     };
 
     pub(super) const WINDOWS: Self = Self {
@@ -165,6 +169,7 @@ impl Capabilities {
         meeting_import: false,
         airpods_direct_capture: false,
         cli_link: false,
+        recording_options: false,
     };
 
     /// This OS's capabilities, with the rows its window host decides.
@@ -1046,6 +1051,12 @@ const DIFFERENCES: &[(&str, Difference)] = &[
         ),
     ),
     (
+        "recording_options",
+        Difference::Pending(
+            "Windows and Linux record with fixed backend settings and save directly to a folder",
+        ),
+    ),
+    (
         "cli_link",
         Difference::OsPattern(
             "hex stays inside Hex.app on macOS; the Linux and Windows installers put it on PATH",
@@ -1056,7 +1067,7 @@ const DIFFERENCES: &[(&str, Difference)] = &[
 impl Capabilities {
     /// Every capability by name. Destructuring makes a new capability a
     /// compile error here until it is named.
-    pub(super) fn fields(self) -> [(&'static str, bool); 21] {
+    pub(super) fn fields(self) -> [(&'static str, bool); 22] {
         let Self {
             os: _,
             meetings,
@@ -1080,6 +1091,7 @@ impl Capabilities {
             meeting_import,
             airpods_direct_capture,
             cli_link,
+            recording_options,
         } = self;
         [
             ("meetings", meetings),
@@ -1103,6 +1115,7 @@ impl Capabilities {
             ("meeting_import", meeting_import),
             ("airpods_direct_capture", airpods_direct_capture),
             ("cli_link", cli_link),
+            ("recording_options", recording_options),
         ]
     }
 }

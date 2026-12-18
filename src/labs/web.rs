@@ -14,6 +14,7 @@ impl Feature {
             && !matches!(
                 self,
                 Self::Screenshots
+                    | Self::ScreenRecording
                     | Self::AnnotateReplay
                     | Self::AnnotatePointerScreen
                     | Self::CopyCaptureZip
@@ -130,7 +131,9 @@ mod tests {
             Feature::VoiceFilter,
             Feature::VoiceRemote,
             Feature::MeetingRadar,
+            Feature::Translate,
             Feature::Screenshots,
+            Feature::ScreenRecording,
             Feature::AnnotateReplay,
             Feature::AnnotatePointerScreen,
             Feature::CopyCaptureZip,

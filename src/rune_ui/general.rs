@@ -57,7 +57,7 @@ fn basics(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
     card(p, "basics", basics_rows(ui, p, layer))
 }
 
-/// The basics card's rows, which Labs › New settings layout spreads over its
+/// The basics card's rows, which Labs › New settings window spreads over its
 /// groups.
 fn basics_rows(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
     use super::platform_settings::{SIDES, picked_side, side_binding};
@@ -1214,7 +1214,7 @@ pub(super) fn disclosure_link(
         .min_h(super::METRICS.row_h_compact)
         .px(8.0)
         // Bleed the fill past the heading, keeping the words above the rows.
-        .ml(super::METRICS.row_px - 8.0)
+        .ml(tune!(p, heading_pad, super::METRICS.row_px) - 8.0)
         .gap(4.0)
         .center_y()
         .self_start()
@@ -1227,8 +1227,8 @@ pub(super) fn disclosure_link(
         .child(
             text(label)
                 .key("title")
-                .font(p.strong())
-                .color(c.text_muted),
+                .font(tune!(p, heading_font, heading_type, p.strong()))
+                .color(tune!(p, heading_ink, heading_color, c.text_muted)),
         )
         .child(
             // The chevrons Labs' groups fold with.
@@ -1456,12 +1456,17 @@ pub(super) fn keys_button(ui: &Ui, p: Paint, target: ShortcutTarget) -> El {
                     let caps = s::shortcut_caps(binding, false);
                     page_v2::shortcut_keys(p, &caps)
                 }
-                None => row().key("off").h(24.0).px(OFF_PX).center().child(
-                    text(tr("Off"))
-                        .key("label")
-                        .font(value_font(p))
-                        .color(p.faint()),
-                ),
+                None => row()
+                    .key("off")
+                    .h(s::RECORDER_HEIGHT)
+                    .px(OFF_PX)
+                    .center()
+                    .child(
+                        text(tr("Off"))
+                            .key("label")
+                            .font(value_font(p))
+                            .color(p.faint()),
+                    ),
             };
             row()
                 .key("face")

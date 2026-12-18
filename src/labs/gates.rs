@@ -59,8 +59,8 @@ pub fn meeting_microphone_mute() -> bool {
 }
 
 /// While a meeting records, a dictation's capture leaves the microphone out
-/// of the meeting's track (macOS; read as each microphone packet reaches the
-/// track, so turning the lab off restores audio at once).
+/// of the meeting's track (macOS and Windows; read as each microphone packet
+/// reaches the track, so turning the lab off restores audio at once).
 pub fn meeting_exclude_dictation() -> bool {
     feature_on(Feature::MeetingExcludeDictation)
 }
@@ -623,11 +623,21 @@ pub fn annotate_pointer_screen() -> bool {
     feature_on(Feature::AnnotatePointerScreen)
 }
 
-/// The screenshot shortcut takes an area or a window (macOS; read by the
-/// session tap on each key press, so nothing runs while it is off).
+/// The capture toolbar shortcut opens capture, and the direct area/window
+/// shortcuts capture at once (macOS; read by the session tap on each key
+/// press, so nothing runs while it is off).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn screenshots() -> bool {
     feature_on(Feature::Screenshots)
+}
+
+/// Labs › Screen recording: independent screen recording, needing neither
+/// Annotate nor Labs › Screenshots (macOS, Windows and Linux capture builds;
+/// read where recording starts and stops, in the toolbar, and by settings
+/// pages and shortcuts).
+#[cfg_attr(not(hex_capture), allow(dead_code))]
+pub fn screen_recording() -> bool {
+    feature_on(Feature::ScreenRecording)
 }
 
 /// Labs › Auto-close screenshot cards: a screenshot card left alone closes
@@ -640,10 +650,17 @@ pub fn screenshot_auto_close() -> bool {
 
 /// Labs › Unified capture: one capture bar for screenshots and recordings,
 /// a finer crosshair, Shift to annotate, and a Trash target for cards (macOS).
-/// Needs Labs › Screenshots, which owns the picker, shortcuts, and cards.
+/// Needs Labs › Screenshots, which owns the picker, shortcuts, and cards; a
+/// dev build carries it with Screenshots alone, while a stable build keeps its
+/// saved switch independent.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn unified_capture() -> bool {
-    feature_on(Feature::UnifiedCapture) && screenshots()
+    screenshots() && unified_picker(feature_on(Feature::UnifiedCapture))
+}
+
+/// The picker and its shortcut must agree without changing the stable preference.
+pub(crate) fn unified_picker(saved: bool) -> bool {
+    saved || crate::dev_build::is_dev_build()
 }
 
 /// Annotate's rolling 15 s display replay buffer (`SCClipBufferingOutput`,
@@ -806,6 +823,14 @@ pub fn signature_same_line() -> bool {
     SIGNATURE_SAME_LINE.load(Ordering::Acquire)
 }
 
+/// Labs › Translate: whether the translate gate is on for this process
+/// (macOS, where Translate is available; read by the translation runtime and
+/// shortcut capture).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn translate() -> bool {
+    feature_on(Feature::Translate)
+}
+
 /// Labs › Clipboard phrase: a spoken phrase inside a normal dictation becomes
 /// the clipboard's text in double quotes before it is pasted, kept in
 /// History, and remembered for Paste Last (every OS; read as each output
@@ -853,6 +878,13 @@ pub fn dictation_style() -> Option<crate::app_settings::DictationStyle> {
 pub fn caps_lock_slow_blink() -> bool {
     ensure_loaded();
     CAPS_LOCK_SLOW_BLINK.load(Ordering::Acquire)
+}
+
+/// A proxy that answers 407 with Negotiate or NTLM gets the signed-in
+/// Windows user's sign-in (Windows; read as each proxy connection opens).
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub fn windows_proxy_sign_in() -> bool {
+    feature_on(Feature::WindowsProxySignIn)
 }
 
 /// A service running in the default WSL distribution is used ahead of a

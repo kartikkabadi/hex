@@ -61,6 +61,7 @@ const EXECUTABLES: &[(&str, &str)] = &[
     ("teams", "com.microsoft.teams2"),
     ("teams-for-linux", "com.microsoft.teams2"),
     ("slack", "com.tinyspeck.slackmacgap"),
+    ("blood-slack", "com.tinyspeck.slackmacgap"),
     // Enterprise phone, video, and team call apps.
     ("ringcentral", "com.ringcentral.glip"),
     ("ringcentralvideo", "com.ringcentral.glip"),
@@ -147,6 +148,7 @@ pub(crate) fn canonical_bundle_id_for(bundle_id: &str, name: Option<&str>) -> Op
         ("com.microsoft.teams2", "com.microsoft.teams2"),
         ("com.microsoft.teams", "com.microsoft.teams2"),
         ("com.tinyspeck.slackmacgap", "com.tinyspeck.slackmacgap"),
+        ("anomaly.blood-slack", "com.tinyspeck.slackmacgap"),
         ("com.apple.facetime", "com.apple.FaceTime"),
         // The native (Catalyst) app, and the older Electron one.
         ("net.whatsapp.whatsapp", "net.whatsapp.WhatsApp"),
@@ -236,6 +238,33 @@ pub(crate) fn canonical_bundle_id_for(bundle_id: &str, name: Option<&str>) -> Op
             .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
             .then_some(*canonical)
     })
+}
+
+/// The bundle ID prefix of Safari's installed web apps ("Add to Dock"),
+/// `com.apple.Safari.WebApp.<UUID>`.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) const SAFARI_WEB_APP_PREFIX: &str = "com.apple.Safari.WebApp.";
+
+/// The bundle ID of the Safari web app a WebKit GPU process named `name`
+/// plays for, among the running web apps by (bundle ID, name): a web app's
+/// GPU process takes the app's name ("Twitch Graphics and Media"), so the
+/// longest web app name followed by a space wins. A process no web app names,
+/// like Mail's, belongs to none (#4063).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn safari_web_app_for<'a>(
+    name: &str,
+    web_apps: &'a [(String, String)],
+) -> Option<&'a str> {
+    web_apps
+        .iter()
+        .filter(|(_, app)| {
+            !app.is_empty()
+                && name
+                    .strip_prefix(app.as_str())
+                    .is_some_and(|rest| rest.starts_with(' '))
+        })
+        .max_by_key(|(_, app)| app.len())
+        .map(|(bundle_id, _)| bundle_id.as_str())
 }
 
 pub(crate) fn canonical_application_name(canonical_bundle_id: &str) -> Option<&'static str> {
@@ -547,6 +576,62 @@ mod tests {
                 "{vesktop}"
             );
         }
+        for blood_slack in [
+            "anomaly.blood-slack",
+            "anomaly.blood-slack.helper",
+            "blood-slack",
+            "blood-slack.exe",
+        ] {
+            assert_eq!(
+                canonical_bundle_id_for(blood_slack, None),
+                Some("com.tinyspeck.slackmacgap"),
+                "{blood_slack}"
+            );
+        }
+    }
+
+    #[test]
+    fn safari_web_app_gpu_processes_belong_to_their_web_app() {
+        let web_apps = [
+            (
+                "com.apple.Safari.WebApp.A".to_string(),
+                "Twitch".to_string(),
+            ),
+            (
+                "com.apple.Safari.WebApp.B".to_string(),
+                "Twitch Studio".to_string(),
+            ),
+            (
+                "com.apple.Safari.WebApp.C".to_string(),
+                "YouTube".to_string(),
+            ),
+        ];
+        assert_eq!(
+            safari_web_app_for("Twitch Graphics and Media", &web_apps),
+            Some("com.apple.Safari.WebApp.A")
+        );
+        assert_eq!(
+            safari_web_app_for("Twitch Studio Graphics and Media", &web_apps),
+            Some("com.apple.Safari.WebApp.B")
+        );
+        assert_eq!(
+            safari_web_app_for("YouTube Graphics and Media", &web_apps),
+            Some("com.apple.Safari.WebApp.C")
+        );
+        for other in [
+            "Mail Graphics and Media",
+            "Safari Graphics and Media",
+            "Twitchy Graphics and Media",
+            "Twitch",
+        ] {
+            assert_eq!(safari_web_app_for(other, &web_apps), None, "{other}");
+        }
+        assert_eq!(safari_web_app_for("Twitch Graphics and Media", &[]), None);
+        // A web app is Safari's.
+        assert_eq!(
+            canonical_bundle_id_for("com.apple.Safari.WebApp.A", None),
+            Some("com.apple.Safari")
+        );
     }
 
     #[test]

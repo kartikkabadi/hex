@@ -28,7 +28,7 @@ impl CapsLockLight {
     }
 }
 
-/// Which rows lead with an icon under Labs › New settings layout.
+/// Which rows lead with an icon under Labs › New settings window.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SettingsRowsIcons {
@@ -280,6 +280,10 @@ pub struct LabsSettings {
     pub k_quant_models: bool,
     /// The picker's All speech models view offers "Only downloaded models" (issue 1018).
     pub picker_downloaded: bool,
+    /// A proxy that asks for a Windows sign-in (Negotiate or NTLM) gets the
+    /// signed-in user's, so model downloads get through (Windows; Labs ›
+    /// Sign in to proxies with Windows, issue 4131).
+    pub windows_proxy_sign_in: bool,
     /// The ISO section key, left of 1, may be a shortcut on its own (Linux
     /// and macOS, issue 1050).
     pub section_key_alone: bool,
@@ -310,10 +314,6 @@ pub struct LabsSettings {
     pub appearance: bool,
     /// Which appearance the window shows while `appearance` is on.
     pub appearance_theme: AppearanceTheme,
-    /// Settings' sidebar grows a search field at its top, whose results
-    /// replace the sidebar's items until it's cleared (Labs › Inline settings search in
-    /// sidebar).
-    pub sidebar_search: bool,
     /// A paste restores the clipboard through a running XWayland on Wayland desktops without data-control, such as GNOME (Linux, issue 1111).
     pub gnome_clipboard_restore: bool,
     /// A shortcut runs the focused app's Output steps on the text already
@@ -358,9 +358,13 @@ pub struct LabsSettings {
     /// On Wayland, a screen capture asks the desktop for the monitor under the
     /// pointer, and each monitor keeps its own ScreenCast choice (Linux).
     pub annotate_pointer_screen: bool,
-    /// The screenshot shortcut takes an area or a window (macOS); its
-    /// shortcut and folder are `screenshots.*`.
+    /// The capture toolbar opens from a shortcut on macOS; direct capture
+    /// shortcuts, still settings and delivery live under `screenshots.*`.
     pub screenshots: bool,
+    /// Records the screen independently of Annotate and Screenshots, with its
+    /// own shortcut, settings and start/stop flow (macOS, Windows and Linux
+    /// capture builds; Labs › Screen recording).
+    pub screen_recording: bool,
     /// A written Annotate capture copies as one light zip file (macOS,
     /// Linux, and Windows).
     pub copy_capture_zip: bool,
@@ -376,8 +380,8 @@ pub struct LabsSettings {
     /// Mute the microphone while recording).
     pub meeting_microphone_mute: bool,
     /// While a meeting records, a dictation's capture leaves the microphone
-    /// out of the meeting's track; the call's audio keeps recording (macOS;
-    /// Labs › Leave dictation out of meetings, issue 4036).
+    /// out of the meeting's track; the call's audio keeps recording (macOS and
+    /// Windows; Labs › Leave dictation out of meetings, issues 4036 and 4106).
     pub meeting_exclude_dictation: bool,
     /// Hide the elapsed-time timer beside Hex's icon in the menu bar while a
     /// meeting records; the recording icon and the timer inside the menu stay
@@ -466,13 +470,20 @@ pub struct LabsSettings {
     /// limited (Labs › Only my languages).
     pub only_my_languages: bool,
     /// Every settings view in flat groups, with General grouped by job, plainer
-    /// names and one-click controls (Labs › New settings layout).
-    pub settings_rows: bool,
-    /// Labs › New settings layout: which rows lead with an icon.
-    pub settings_rows_icons: SettingsRowsIcons,
-    /// Labs › New settings layout: the agent setup on General is finished
+    /// names and one-click controls (Labs › New settings window).
+    /// Also read from the key this lab first shipped under.
+    #[serde(alias = "settings_rows")]
+    pub new_settings_window: bool,
+    /// Labs › New settings window: which rows lead with an icon.
+    #[serde(alias = "settings_rows_icons")]
+    pub new_settings_window_icons: SettingsRowsIcons,
+    /// Labs › New settings window: the agent setup on General is finished
     /// (a prompt was copied), so its steps fold away.
-    pub settings_rows_agents_done: bool,
+    #[serde(alias = "settings_rows_agents_done")]
+    pub new_settings_window_agents_done: bool,
+    /// Labs › Translate: hold `translate_hotkey` to translate a dictation
+    /// into `translate_target` (macOS, with Translate available).
+    pub translate: bool,
     /// The languages Labs › Only my languages limits Auto to, as language
     /// codes, for every model; each model reads the ones it supports, and
     /// none of them leaves Auto as it was.
@@ -605,6 +616,11 @@ pub struct LabsSettings {
     /// heatmap are part of Dictation stats now. Never written.
     #[serde(skip_serializing)]
     pub yearly_stats: Option<bool>,
+    /// Retired: `labs.sidebar_search`, read into `new_settings_window` once by the
+    /// `sidebar-search-merge` migration, since the inline sidebar search is
+    /// part of New settings window now. Never written.
+    #[serde(skip_serializing)]
+    pub sidebar_search: Option<bool>,
 }
 
 /// The idle times Labs › Free memory when idle offers, in minutes.
@@ -626,7 +642,22 @@ pub const KEEP_MICROPHONE_OPEN_SECONDS: [u32; 5] = [30, 60, 180, 300, 1_800];
 /// rollup and year heatmap are part of the one lab now.
 pub(super) const YEARLY_STATS_MERGE_MIGRATION: &str = "yearly-stats-merge";
 
+/// The retired Inline settings search lab merged into New settings window:
+/// its sidebar field is part of the one lab now.
+pub(super) const SIDEBAR_SEARCH_MERGE_MIGRATION: &str = "sidebar-search-merge";
+
 impl AppSettings {
+    /// A saved `labs.sidebar_search` reads into `labs.new_settings_window` once, so
+    /// someone who had the inline search on keeps it without a second
+    /// switch. A later choice sticks.
+    pub(super) fn migrate_sidebar_search_lab(&mut self) {
+        if !self.has_migration(SIDEBAR_SEARCH_MERGE_MIGRATION) {
+            self.labs.new_settings_window |= self.labs.sidebar_search == Some(true);
+            self.migrations.push(SIDEBAR_SEARCH_MERGE_MIGRATION.into());
+        }
+        self.labs.sidebar_search = None;
+    }
+
     /// A saved `labs.yearly_stats` reads into `labs.history_stats` once, so
     /// someone who had Yearly stats on keeps their heatmap and all-time
     /// totals without a second switch. A later choice sticks.
@@ -761,6 +792,7 @@ impl Default for LabsSettings {
             model_in_place: false,
             k_quant_models: false,
             picker_downloaded: false,
+            windows_proxy_sign_in: false,
             section_key_alone: false,
             microphone_key: false,
             keep_recordings: false,
@@ -772,7 +804,6 @@ impl Default for LabsSettings {
             middle_mouse_dictation: false,
             appearance: false,
             appearance_theme: AppearanceTheme::System,
-            sidebar_search: false,
             gnome_clipboard_restore: false,
             typed_text: false,
             notch_indicator: false,
@@ -800,9 +831,10 @@ impl Default for LabsSettings {
             media_notes: false,
             long_dictation: false,
             only_my_languages: false,
-            settings_rows: false,
-            settings_rows_icons: SettingsRowsIcons::All,
-            settings_rows_agents_done: false,
+            new_settings_window: false,
+            new_settings_window_icons: SettingsRowsIcons::All,
+            new_settings_window_agents_done: false,
+            translate: false,
             auto_languages: Vec::new(),
             annotate_agent_tools: false,
             annotate_agent_install: false,
@@ -838,6 +870,7 @@ impl Default for LabsSettings {
             gnome_annotate: false,
             annotate_pointer_screen: false,
             screenshots: false,
+            screen_recording: false,
             copy_capture_zip: false,
             stop_any_call_recording: false,
             meeting_api_status: false,
@@ -860,6 +893,7 @@ impl Default for LabsSettings {
             meeting_notes_file: None,
             expire_meeting_audio: None,
             yearly_stats: None,
+            sidebar_search: None,
         }
     }
 }

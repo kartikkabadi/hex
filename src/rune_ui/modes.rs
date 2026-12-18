@@ -14,11 +14,11 @@ use std::time::{Duration, Instant};
 use rune::{
     Align, Drag, El, Phase, ScrollSpec, Side, TextEdit, Tx, Waker, col, edit_access, el, row, text,
 };
-use rune_kit::{ControlSize, IconButton, IconButtonVariant, Switch, TextArea, TextInput};
+use rune_kit::{ControlSize, IconButton, IconButtonVariant, TextArea, TextInput};
 
 use super::controls::{
     ButtonKind, DESCRIPTION, Highlight, METRICS, Paint, button, card, note, page, section,
-    section_with, setting_row,
+    section_with, setting_row, switch,
 };
 use super::lists::{list_row, remove_button, source_list};
 use super::models::{self, Target};

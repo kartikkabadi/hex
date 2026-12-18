@@ -25,6 +25,7 @@ pub(super) fn entries(
     let sections: &'static [&'static [(&'static str, &'static str)]] = match language {
         Language::French => &[
             FRENCH,
+            super::stills::FRENCH,
             super::agents::FRENCH,
             super::agent_card::FRENCH,
             super::signature::FRENCH,
@@ -42,6 +43,7 @@ pub(super) fn entries(
             super::dictation_menu::FRENCH,
             super::meeting_mute::FRENCH,
             super::meeting_exclude_dictation::FRENCH,
+            super::windows_proxy_sign_in::FRENCH,
             super::meeting_radar::FRENCH,
             super::meeting_shortcut::FRENCH,
             super::middle_mouse::FRENCH,
@@ -83,9 +85,12 @@ pub(super) fn entries(
             super::cleanup_language::FRENCH,
             super::settings::FRENCH,
             super::sound_server::FRENCH,
+            super::translate_lab::FRENCH,
+            super::screenshot_workflow::FRENCH,
         ],
         Language::Portuguese => &[
             PORTUGUESE,
+            super::stills::PORTUGUESE,
             super::agents::PORTUGUESE,
             super::agent_card::PORTUGUESE,
             super::signature::PORTUGUESE,
@@ -103,6 +108,7 @@ pub(super) fn entries(
             super::dictation_menu::PORTUGUESE,
             super::meeting_mute::PORTUGUESE,
             super::meeting_exclude_dictation::PORTUGUESE,
+            super::windows_proxy_sign_in::PORTUGUESE,
             super::meeting_radar::PORTUGUESE,
             super::meeting_shortcut::PORTUGUESE,
             super::middle_mouse::PORTUGUESE,
@@ -144,9 +150,12 @@ pub(super) fn entries(
             super::cleanup_language::PORTUGUESE,
             super::settings::PORTUGUESE,
             super::sound_server::PORTUGUESE,
+            super::translate_lab::PORTUGUESE,
+            super::screenshot_workflow::PORTUGUESE,
         ],
         Language::Russian => &[
             RUSSIAN,
+            super::stills::RUSSIAN,
             super::agents::RUSSIAN,
             super::agent_card::RUSSIAN,
             super::signature::RUSSIAN,
@@ -164,6 +173,7 @@ pub(super) fn entries(
             super::dictation_menu::RUSSIAN,
             super::meeting_mute::RUSSIAN,
             super::meeting_exclude_dictation::RUSSIAN,
+            super::windows_proxy_sign_in::RUSSIAN,
             super::meeting_radar::RUSSIAN,
             super::meeting_shortcut::RUSSIAN,
             super::middle_mouse::RUSSIAN,
@@ -205,9 +215,12 @@ pub(super) fn entries(
             super::cleanup_language::RUSSIAN,
             super::settings::RUSSIAN,
             super::sound_server::RUSSIAN,
+            super::translate_lab::RUSSIAN,
+            super::screenshot_workflow::RUSSIAN,
         ],
         Language::Hungarian => &[
             HUNGARIAN,
+            super::stills::HUNGARIAN,
             super::agents::HUNGARIAN,
             super::agent_card::HUNGARIAN,
             super::signature::HUNGARIAN,
@@ -225,6 +238,7 @@ pub(super) fn entries(
             super::dictation_menu::HUNGARIAN,
             super::meeting_mute::HUNGARIAN,
             super::meeting_exclude_dictation::HUNGARIAN,
+            super::windows_proxy_sign_in::HUNGARIAN,
             super::meeting_radar::HUNGARIAN,
             super::meeting_shortcut::HUNGARIAN,
             super::middle_mouse::HUNGARIAN,
@@ -266,9 +280,12 @@ pub(super) fn entries(
             super::cleanup_language::HUNGARIAN,
             super::settings::HUNGARIAN,
             super::sound_server::HUNGARIAN,
+            super::translate_lab::HUNGARIAN,
+            super::screenshot_workflow::HUNGARIAN,
         ],
         Language::Turkish => &[
             TURKISH,
+            super::stills::TURKISH,
             super::agents::TURKISH,
             super::agent_card::TURKISH,
             super::signature::TURKISH,
@@ -286,6 +303,7 @@ pub(super) fn entries(
             super::dictation_menu::TURKISH,
             super::meeting_mute::TURKISH,
             super::meeting_exclude_dictation::TURKISH,
+            super::windows_proxy_sign_in::TURKISH,
             super::meeting_radar::TURKISH,
             super::meeting_shortcut::TURKISH,
             super::middle_mouse::TURKISH,
@@ -327,6 +345,8 @@ pub(super) fn entries(
             super::cleanup_language::TURKISH,
             super::settings::TURKISH,
             super::sound_server::TURKISH,
+            super::translate_lab::TURKISH,
+            super::screenshot_workflow::TURKISH,
         ],
     };
 
@@ -347,6 +367,7 @@ pub(super) fn merged(
 /// Columns: Polish, Chinese (Simplified), Japanese, German, Spanish, Ukrainian.
 #[rustfmt::skip]
 pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
+    ("Redact", ["Zaczernij", "遮盖", "黒塗り", "Schwärzen", "Censurar", "Зачорнити"]),
     ("Scale Retina to 1x", ["Skaluj Retina do 1x", "将 Retina 缩放到 1x", "Retina を 1x に縮小", "Retina auf 1x skalieren", "Escalar Retina a 1x", "Масштабувати Retina до 1x"]),
     ("Max resolution", ["Maks. rozdzielczość", "最大分辨率", "最大解像度", "Max. Auflösung", "Resolución máxima", "Макс. роздільність"]),
     ("Frame rate", ["Liczba klatek", "帧率", "フレームレート", "Bildrate", "Fotogramas por segundo", "Частота кадрів"]),
@@ -381,6 +402,7 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
 
 #[rustfmt::skip]
 pub(super) const FRENCH: &[(&str, &str)] = &[
+    ("Redact", "Caviarder"),
     ("Scale Retina to 1x", "Ramener Retina à 1x"),
     ("Max resolution", "Résolution max."),
     ("Frame rate", "Fréquence d’images"),
@@ -416,6 +438,7 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
 
 #[rustfmt::skip]
 pub(super) const PORTUGUESE: &[(&str, &str)] = &[
+    ("Redact", "Ocultar"),
     ("Scale Retina to 1x", "Reduzir Retina para 1x"),
     ("Max resolution", "Resolução máxima"),
     ("Frame rate", "Taxa de quadros"),
@@ -451,6 +474,7 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
 
 #[rustfmt::skip]
 pub(super) const RUSSIAN: &[(&str, &str)] = &[
+    ("Redact", "Закрасить"),
     ("Scale Retina to 1x", "Масштабировать Retina до 1x"),
     ("Max resolution", "Макс. разрешение"),
     ("Frame rate", "Частота кадров"),
@@ -487,6 +511,7 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
 /// Hungarian, for the strings above.
 #[rustfmt::skip]
 pub(super) const HUNGARIAN: &[(&str, &str)] = &[
+    ("Redact", "Kitakarás"),
     ("Scale Retina to 1x", "Retina méretezése 1x-re"),
     ("Max resolution", "Max. felbontás"),
     ("Frame rate", "Képsebesség"),
@@ -522,6 +547,7 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
 
 #[rustfmt::skip]
 pub(super) const TURKISH: &[(&str, &str)] = &[
+    ("Redact", "Karart"),
     ("Scale Retina to 1x", "Retina'yı 1x'e ölçekle"),
     ("Max resolution", "En yüksek çözünürlük"),
     ("Frame rate", "Kare hızı"),

@@ -622,8 +622,8 @@ fn listener_command(
 }
 
 /// Answers `reply` from a thread; a dropped reply reads as `control-unavailable`.
-/// `hex screenshot`: the display under the pointer, saved and copied as
-/// the shortcut's shots are, or with `pick` the picker.
+/// `hex screenshot` uses the same output choices as the shortcut.
+/// With `pick`, open the picker instead.
 fn screenshot(pick: bool, reply: &SyncSender<ControlResponse>) -> Option<ControlReply> {
     #[cfg(hex_capture)]
     {
@@ -642,7 +642,10 @@ fn screenshot(pick: bool, reply: &SyncSender<ControlResponse>) -> Option<Control
         }
         background(reply, || {
             crate::screenshots::shoot_display()
-                .map(|path| ControlReply::done(path.display().to_string()))
+                .map(|path| match path {
+                    Some(path) => ControlReply::done(path.display().to_string()),
+                    None => ControlReply::done("Screenshot captured"),
+                })
                 .map_err(|error| ControlError::new("failed", format!("{error:#}")))
         });
         None

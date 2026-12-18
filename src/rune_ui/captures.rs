@@ -569,7 +569,9 @@ pub(super) fn search_field(ui: &Ui, p: Paint) -> Option<El> {
             .leading_icon(p.k.glyph.search)
             .on_edit(|ui: &mut Ui| &mut ui.captures.search)
             .build(p.k)
-            .key("captures-search"),
+            .key("captures-search")
+            .shrink()
+            .min_w(88.0),
     )
 }
 
@@ -641,8 +643,8 @@ pub(super) fn pane(ui: &Ui, p: Paint) -> El {
         .grow(1.0)
         .shrink()
         .px(ld::HANG)
-        .child(super::faded_body(
-            p.k,
+        .child(ld::pane_scroll(
+            p,
             "captures-scroll",
             super::lists::source_list(list),
             FADE,

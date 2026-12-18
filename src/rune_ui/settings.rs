@@ -420,7 +420,7 @@ pub(super) fn can_turn_off(target: ShortcutTarget) -> bool {
 }
 
 /// Stops recording and turns `target` off, as plain ⌫ in its recorder
-/// does, or a press on the recorder's ⌫ key (Labs › New settings layout).
+/// does, or a press on the recorder's ⌫ key (Labs › New settings window).
 pub(super) fn erase(ui: &mut Ui, target: ShortcutTarget) {
     cancel_capture(ui);
     if ui.update(|settings| turn_off(settings, target)) {
@@ -993,7 +993,7 @@ pub(super) enum Prompt {
     Saving,
 }
 
-const RECORDER_HEIGHT: f32 = 28.0;
+pub(super) const RECORDER_HEIGHT: f32 = 28.0;
 /// Between the recorder's edge and a keycap at that edge.
 const RECORDER_CAP_INSET: f32 = 3.0;
 /// How far held keys that overflow the recorder fade out, and the room
@@ -1028,6 +1028,8 @@ pub(super) fn hotkey_key(target: ShortcutTarget) -> &'static str {
         ShortcutTarget::CaptureReplay => "capture-replay-hotkey",
         ShortcutTarget::SecondDictation => "second-dictation-hotkey",
         ShortcutTarget::ModelSwitch => "model-switch-hotkey",
+        #[cfg(target_os = "macos")]
+        ShortcutTarget::Translate => "translate-hotkey",
         ShortcutTarget::Meeting => "meeting-hotkey",
         // Settings keeps at most four rows, so every one has its own key.
         #[cfg(target_os = "macos")]
@@ -1038,7 +1040,17 @@ pub(super) fn hotkey_key(target: ShortcutTarget) -> &'static str {
         #[cfg(target_os = "macos")]
         ShortcutTarget::Screenshot => "screenshot-hotkey",
         #[cfg(target_os = "macos")]
+        ShortcutTarget::ScreenshotArea => "screenshot-area-hotkey",
+        #[cfg(target_os = "macos")]
+        ShortcutTarget::ScreenshotWindow => "screenshot-window-hotkey",
+        #[cfg(target_os = "macos")]
+        ShortcutTarget::ScreenshotScreen => "screenshot-screen-hotkey",
+        #[cfg(target_os = "macos")]
+        ShortcutTarget::ScreenshotHistory => "screenshot-history-hotkey",
+        #[cfg(any(target_os = "macos", hex_capture))]
         ShortcutTarget::ScreenshotRecord => "screenshot-record-hotkey",
+        #[cfg(target_os = "macos")]
+        ShortcutTarget::ScreenshotText => "screenshot-text-hotkey",
     }
 }
 
@@ -1085,7 +1097,7 @@ pub(super) fn recorder_face(
     live: bool,
     erasable: Option<ShortcutTarget>,
 ) -> El {
-    // Labs › New settings layout: keys in the other theme, as a saved
+    // Labs › New settings window: keys in the other theme, as a saved
     // shortcut's are.
     let keys = if p.rows_v2 {
         super::controls::key_paint(p)

@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use super::super::campplus::Embedding;
 use super::super::evidence::{Evidence, Interval, Participant, ParticipantKey, Untrusted};
-use super::super::naming::{LiveNames, LiveTable, name_transcript_diarized_with_model};
+use super::super::naming::{LiveNames, LiveTable, name_transcript_with};
 use super::super::{Labels, NameSource, SpeakerName, VoiceCluster};
 use super::DIARIZER_VERSION;
 use super::cluster::{ClusteredVoices, VoiceClusterProfile, cluster_seeds};
@@ -11,21 +11,21 @@ use super::seeds::{Seed, SoloFloorHold};
 use crate::meeting::entry::WordTiming;
 use crate::meeting::{MeetingManifest, MeetingSource, TranscriptEntry};
 
-const VOICE_1: u32 = 1;
-const VOICE_2: u32 = 2;
+pub(super) const VOICE_1: u32 = 1;
+pub(super) const VOICE_2: u32 = 2;
 const VOICE_3: u32 = 3;
 const VOICE_4: u32 = 4;
 const VOICE_1_LAPTOP_MIC: u32 = 11;
-const OVERLAP_1_2: u32 = 99;
+pub(super) const OVERLAP_1_2: u32 = 99;
 
 #[derive(Clone, Copy)]
-struct AudioSpan {
+pub(super) struct AudioSpan {
     start_ms: u64,
     end_ms: u64,
     voice: u32,
 }
 
-fn span(start_ms: u64, end_ms: u64, voice: u32) -> AudioSpan {
+pub(super) fn span(start_ms: u64, end_ms: u64, voice: u32) -> AudioSpan {
     AudioSpan {
         start_ms,
         end_ms,
@@ -41,7 +41,7 @@ fn wt(text: &str, start_ms: u64, end_ms: u64) -> WordTiming {
     }
 }
 
-fn temp_folder(tag: &str) -> PathBuf {
+pub(super) fn temp_folder(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "hex-diarize-{tag}-{}-{}",
         std::process::id(),
@@ -86,7 +86,7 @@ fn encode_proto_bytes(tag: u8, payload: &[u8], out: &mut Vec<u8>) {
 
 /// Minimal ONNX v6 (opset 11) model computing `ReduceMean(Abs(x), axes=[1], keepdims=0)`
 /// over `[1, 200, 80] -> [1, 80]` so tests exercise `CampPlus` + fbank + diarizer end-to-end.
-fn write_synthetic_onnx(path: &Path) {
+pub(super) fn write_synthetic_onnx(path: &Path) {
     let tensor_float_type = {
         let mut tensor = Vec::new();
         tensor.extend_from_slice(&[0x08, 0x01]);
@@ -199,7 +199,7 @@ fn synth_voice_sample(voice: u32, k: usize, phase: &mut f32, phase2: &mut f32) -
     }
 }
 
-fn write_system_wav(path: &Path, total_ms: u64, spans: &[AudioSpan]) {
+pub(super) fn write_system_wav(path: &Path, total_ms: u64, spans: &[AudioSpan]) {
     let total_samples = (total_ms as usize) * 16;
     let mut pcm = vec![0.0_f32; total_samples];
     for span in spans {
@@ -224,7 +224,7 @@ fn write_system_wav(path: &Path, total_ms: u64, spans: &[AudioSpan]) {
     writer.finalize().unwrap();
 }
 
-fn sys(start_ms: u64, end_ms: u64, text: &str) -> TranscriptEntry {
+pub(super) fn sys(start_ms: u64, end_ms: u64, text: &str) -> TranscriptEntry {
     TranscriptEntry::new(MeetingSource::System, start_ms, end_ms, text)
 }
 
@@ -366,7 +366,7 @@ fn final_pass_diarizes_2_3_and_4_speakers_without_ui_evidence_and_orders_by_firs
         write_system_wav(&dir.join("system.wav"), cursor + 5_000, &spans);
 
         let mut manifest = base_manifest(false);
-        let out = name_transcript_diarized_with_model(
+        let out = name_transcript_with(
             &dir,
             &mut manifest,
             entries,
@@ -374,6 +374,7 @@ fn final_pass_diarizes_2_3_and_4_speakers_without_ui_evidence_and_orders_by_firs
             false,
             true,
             Some(&onnx),
+            None,
         );
 
         assert_eq!(manifest.diarizer_version, Some(DIARIZER_VERSION));
@@ -430,7 +431,7 @@ fn single_speaker_and_mid_call_mic_route_switch_abstain_to_them_on_calls_and_spe
 
     // 1. Call recording: k == 1 stays Them (and You for local mic), zero bogus split.
     let mut call_manifest = base_manifest(false);
-    let call_out = name_transcript_diarized_with_model(
+    let call_out = name_transcript_with(
         &dir,
         &mut call_manifest,
         entries.clone(),
@@ -438,6 +439,7 @@ fn single_speaker_and_mid_call_mic_route_switch_abstain_to_them_on_calls_and_spe
         false,
         true,
         Some(&onnx),
+        None,
     );
     assert_eq!(call_manifest.diarizer_version, Some(DIARIZER_VERSION));
     assert!(call_manifest.speakers.is_empty());
@@ -454,7 +456,7 @@ fn single_speaker_and_mid_call_mic_route_switch_abstain_to_them_on_calls_and_spe
 
     // 2. Imported single-track audio: k == 1 stays Speaker on every turn.
     let mut import_manifest = base_manifest(true);
-    let import_out = name_transcript_diarized_with_model(
+    let import_out = name_transcript_with(
         &dir,
         &mut import_manifest,
         entries[..8].to_vec(),
@@ -462,6 +464,7 @@ fn single_speaker_and_mid_call_mic_route_switch_abstain_to_them_on_calls_and_spe
         false,
         true,
         Some(&onnx),
+        None,
     );
     assert_eq!(import_manifest.diarizer_version, Some(DIARIZER_VERSION));
     assert!(import_manifest.speakers.is_empty());
@@ -548,7 +551,7 @@ fn simultaneous_overlap_and_short_grunts_abstain_cleanly_while_bimodal_handoff_s
     write_system_wav(&dir.join("system.wav"), cursor, &spans);
 
     let mut manifest = base_manifest(false);
-    let out = name_transcript_diarized_with_model(
+    let out = name_transcript_with(
         &dir,
         &mut manifest,
         entries,
@@ -556,6 +559,7 @@ fn simultaneous_overlap_and_short_grunts_abstain_cleanly_while_bimodal_handoff_s
         false,
         true,
         Some(&onnx),
+        None,
     );
     let labels = manifest.labels();
 
@@ -699,7 +703,7 @@ fn live_diarization_backfills_and_preserves_speaker_ids_when_late_joiner_arrives
     // Finalize carries live history into manifest seamlessly without flipping Speaker 1 / Speaker 2.
     let mut manifest = base_manifest(false);
     manifest.speakers = table2;
-    let final_out = name_transcript_diarized_with_model(
+    let final_out = name_transcript_with(
         &dir,
         &mut manifest,
         all_entries,
@@ -707,6 +711,7 @@ fn live_diarization_backfills_and_preserves_speaker_ids_when_late_joiner_arrives
         false,
         true,
         Some(&onnx),
+        Some(live.finish()),
     );
     assert_eq!(final_out[1].speaker.as_ref(), Some(&v1_id_pass1));
     assert_eq!(final_out[2].speaker.as_ref(), Some(&v2_id_pass1));
@@ -762,7 +767,7 @@ fn named_call_app_adapter_takes_priority_and_untrusted_evidence_falls_back_to_di
     fs::write(dir.join("speakers.ndjson"), ndjson_lines).unwrap();
 
     let mut fallback_manifest = base_manifest(false);
-    let fallback_out = name_transcript_diarized_with_model(
+    let fallback_out = name_transcript_with(
         &dir,
         &mut fallback_manifest,
         entries.clone(),
@@ -770,6 +775,7 @@ fn named_call_app_adapter_takes_priority_and_untrusted_evidence_falls_back_to_di
         true,
         true,
         Some(&onnx),
+        None,
     );
     assert_eq!(fallback_manifest.diarizer_version, Some(DIARIZER_VERSION));
     assert_eq!(fallback_manifest.speakers.0.len(), 2);
@@ -821,7 +827,7 @@ fn named_call_app_adapter_takes_priority_and_untrusted_evidence_falls_back_to_di
     fs::write(dir.join("speakers.ndjson"), named_ndjson).unwrap();
 
     let mut named_manifest = base_manifest(false);
-    let named_out = name_transcript_diarized_with_model(
+    let named_out = name_transcript_with(
         &dir,
         &mut named_manifest,
         entries,
@@ -829,6 +835,7 @@ fn named_call_app_adapter_takes_priority_and_untrusted_evidence_falls_back_to_di
         true,
         true,
         Some(&onnx),
+        None,
     );
     assert_eq!(named_manifest.diarizer_version, None);
     assert!(
@@ -933,7 +940,7 @@ fn biometric_embeddings_are_not_serialize_not_debug_and_never_touch_disk() {
     let mut live = LiveNames::handing_to(LiveTable::default());
     let _ = live.name_diarized_with_model(&dir, entries.clone(), &[], false, true, Some(&onnx));
     let mut manifest = base_manifest(false);
-    let out = name_transcript_diarized_with_model(
+    let out = name_transcript_with(
         &dir,
         &mut manifest,
         entries,
@@ -941,6 +948,7 @@ fn biometric_embeddings_are_not_serialize_not_debug_and_never_touch_disk() {
         false,
         true,
         Some(&onnx),
+        Some(live.finish()),
     );
     assert_eq!(manifest.speakers.0.len(), 2);
 

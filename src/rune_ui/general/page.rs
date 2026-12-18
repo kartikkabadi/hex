@@ -1,7 +1,7 @@
 //! General's basics, then every other setting under its own section.
 use super::*;
 use crate::rune_ui::controls::section;
-use crate::rune_ui::{platform_settings as os, scroll_body};
+use crate::rune_ui::{platform_settings as os, settings_body};
 
 pub(in crate::rune_ui) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
     if rows_v2(ui) {
@@ -33,7 +33,7 @@ pub(in crate::rune_ui) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
     if !application.is_empty() {
         content = content.child(section(p, "application", tr("Application"), application));
     }
-    scroll_body(p.k, "general-scroll", content)
+    settings_body(p, "general-scroll", content)
 }
 
 pub(in crate::rune_ui) fn shows_keep_audio() -> bool {
@@ -47,7 +47,7 @@ fn history_section(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
     section(p, "history", tr("History"), history_rows(ui, p, layer))
 }
 
-/// [`history_section`]'s rows, which Labs › New settings layout places itself.
+/// [`history_section`]'s rows, which Labs › New settings window places itself.
 pub(super) fn history_rows(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
     use crate::history::HistoryRetention;
     use crate::rune_ui::history;

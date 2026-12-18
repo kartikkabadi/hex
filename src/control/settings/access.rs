@@ -31,7 +31,7 @@ pub(super) struct SettingAccess {
 }
 
 pub(super) fn setting_access(key: &Key, env: &Environment<'_>) -> SettingAccess {
-    let unsupported = unsupported(key.key, env);
+    let unsupported = unsupported(key, env);
     let supported = unsupported.is_none();
     let refusal = key.read_only.map(|why| {
         ControlError::new(
@@ -60,24 +60,55 @@ pub(super) fn check_write(key: &Key, env: &Environment<'_>) -> Result<(), Contro
     }
 }
 
-fn unsupported(name: &str, env: &Environment<'_>) -> Option<ControlError> {
-    let why = if let Some(feature) = Feature::for_settings_key(name)
+/// Recording keys that are not stills-only: the independent Screen
+/// recording Lab owns its own keys, and `screenshots.folder` is shared with
+/// its save delivery. They follow the recording Lab's OS availability rather
+/// than the macOS-only Screenshots Lab.
+fn recording_setting_on_os(name: &str, env: &Environment<'_>) -> bool {
+    (name == "screenshots.folder"
+        || Feature::for_settings_key(name) == Some(Feature::ScreenRecording))
+        && (env.feature_on_os)(Feature::ScreenRecording)
+}
+
+fn unsupported(key: &Key, env: &Environment<'_>) -> Option<ControlError> {
+    let name = key.key;
+    let feature = Feature::for_settings_key(name);
+    let why = if let Some(feature) = feature
         && !feature.audience().reaches(env.dev_build)
     {
         "belongs to a Labs feature that only dev builds have".to_owned()
-    } else if let Some(feature) = Feature::for_settings_key(name)
+    } else if let Some(feature) = feature
         && (name.starts_with("labs.")
-            || matches!(name, "capture.replay_hotkey" | "meetings.hotkey"))
+            || matches!(
+                name,
+                "capture.replay_hotkey"
+                    | "meetings.hotkey"
+                    | "translate_hotkey"
+                    | "translate_target"
+                    | "translate_speak"
+            )
+            || feature == Feature::ScreenRecording)
         && !(env.feature_on_os)(feature)
     {
         "belongs to a Labs feature this OS doesn't have".to_owned()
-    } else if env.os != Os::Macos && name.starts_with("screenshots.") {
+    } else if env.os != Os::Macos
+        && name.starts_with("screenshots.")
+        && !recording_setting_on_os(name, env)
+    {
         "belongs to Labs › Screenshots, which only macOS has".to_owned()
+    } else if key.dev_build && !env.dev_build {
+        "is only offered in dev builds".to_owned()
     } else if env.os != Os::Macos && name == "extra_dictation_hotkeys" {
         "belongs to Labs › More dictation shortcuts, which only macOS has".to_owned()
     } else {
         let capability = needs(name).filter(|name| !(env.capability)(name))?;
-        format!("does nothing on this OS: it needs {capability}, which Hex has only elsewhere")
+        if capability == "recording_options" {
+            "is only offered on macOS: this OS's recorder uses fixed encoding and audio sources, \
+             saves directly to screenshots.folder, and has no video editor"
+                .to_owned()
+        } else {
+            format!("does nothing on this OS: it needs {capability}, which Hex has only elsewhere")
+        }
     };
     Some(ControlError::new("unsupported", format!("`{name}` {why}")))
 }
@@ -102,7 +133,75 @@ mod tests {
             "app_model_switching" => os != Os::Linux,
             "listener_control" => os != Os::Macos,
             "share_shortcut" => os == Os::Windows,
+            "recording_options" => os == Os::Macos,
             _ => panic!("add a capability fixture for {name}"),
+        }
+    }
+
+    #[test]
+    fn the_new_screenshot_options_are_only_offered_in_dev_builds() {
+        let json = serde_json::to_value(AppSettings::default()).unwrap();
+        let capabilities = |_: &str| true;
+        let features = |feature: Feature| feature.oses().contains(&Os::Macos);
+        for dev_build in [false, true] {
+            let env = Environment {
+                os: Os::Macos,
+                dev_build,
+                policy: Policy::default(),
+                capability: &capabilities,
+                feature_on_os: &features,
+            };
+            for name in [
+                "screenshots.format",
+                "screenshots.jpeg_quality",
+                "screenshots.freeze_screen",
+                "screenshots.timer_seconds",
+                "screenshots.window_wallpaper",
+                "screenshots.window_padding",
+                "screenshots.window_shadow",
+                "screenshots.copy_only",
+                "screenshots.image_1x",
+                "screenshots.text_hotkey",
+                "screenshots.area_hotkey",
+                "screenshots.window_hotkey",
+                "screenshots.screen_hotkey",
+                "screenshots.history_hotkey",
+                "screenshots.history_enabled",
+                "screenshots.history_days",
+                "screenshots.cursor_info",
+                "screenshots.hide_desktop_icons",
+                "screenshots.toolbar_position",
+                "screenshots.stack_corner",
+                "screenshots.save_file",
+                "screenshots.copy_file",
+                "screenshots.quick_access",
+                "screenshots.confirm_delete",
+                "screenshots.destination",
+                "screenshots.record_save_file",
+                "screenshots.record_quick_access",
+                "screenshots.record_copy_file",
+                "screenshots.record_open_editor",
+            ] {
+                let key = keys().find(|key| key.key == name).expect(name);
+                assert!(key.dev_build, "{name} is dev only");
+                let described = describe(key, &json, &env);
+                assert_eq!(described.available, dev_build, "{name} availability");
+                let write = check_write(key, &env);
+                assert_eq!(write.is_ok(), dev_build, "{name} writable");
+                if !dev_build {
+                    assert_eq!(write.unwrap_err().code, "unsupported", "{name}");
+                }
+            }
+            // The options Screenshots has always had stay in stable.
+            for name in [
+                "screenshots.hotkey",
+                "screenshots.record_hotkey",
+                "labs.screenshots",
+                "labs.screen_recording",
+            ] {
+                let key = keys().find(|key| key.key == name).expect(name);
+                assert!(check_write(key, &env).is_ok(), "{name}");
+            }
         }
     }
 
@@ -173,7 +272,14 @@ mod tests {
                         }
                         for key in keys().filter(|key| {
                             key.key.starts_with("labs.")
-                                || matches!(key.key, "capture.replay_hotkey" | "meetings.hotkey")
+                                || matches!(
+                                    key.key,
+                                    "capture.replay_hotkey"
+                                        | "meetings.hotkey"
+                                        | "translate_hotkey"
+                                        | "translate_target"
+                                        | "translate_speak"
+                                )
                         }) {
                             if let Some(feature) = Feature::for_settings_key(key.key)
                                 && (!features(feature) || !feature.audience().reaches(dev_build))
@@ -186,6 +292,100 @@ mod tests {
                         assert!(access.supported);
                         assert_eq!(access.writable, policy.setting_lock(key.key).is_none());
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn screen_recording_settings_follow_their_own_lab_and_gate_the_portable_backend() {
+        let json = serde_json::to_value(AppSettings::default()).unwrap();
+        for os in [Os::Macos, Os::Windows, Os::Linux] {
+            let capabilities = |name: &str| capability(os, name);
+            let features = |feature: Feature| feature.oses().contains(&os);
+            for dev_build in [false, true] {
+                let env = Environment {
+                    os,
+                    dev_build,
+                    policy: Policy::default(),
+                    capability: &capabilities,
+                    feature_on_os: &features,
+                };
+                // Available on every recording OS in stable and dev builds.
+                for name in [
+                    "labs.screen_recording",
+                    "screenshots.record_hotkey",
+                    "screenshots.folder",
+                    "screenshots.record_microphone",
+                ] {
+                    let key = keys().find(|key| key.key == name).expect(name);
+                    let error = check_write(key, &env).err();
+                    assert!(error.is_none(), "{os:?} dev={dev_build} {name}: {error:?}");
+                    assert!(describe(key, &json, &env).available, "{name}");
+                }
+                // Delivery choices kept in dev builds on every recording OS.
+                for name in [
+                    "screenshots.record_save_file",
+                    "screenshots.record_copy_file",
+                ] {
+                    let key = keys().find(|key| key.key == name).expect(name);
+                    let write = check_write(key, &env);
+                    assert_eq!(
+                        write.is_ok(),
+                        dev_build,
+                        "{os:?} {name}: {:?}",
+                        write.err().map(|error| error.message)
+                    );
+                    assert_eq!(describe(key, &json, &env).available, dev_build, "{name}");
+                }
+                // macOS-only recording controls: encoding, audio sources and
+                // editor/capture-kind options the portable backend lacks.
+                for name in [
+                    "screenshots.scale_to_1x",
+                    "screenshots.max_resolution",
+                    "screenshots.frame_rate",
+                    "screenshots.quality",
+                    "screenshots.record_codec",
+                    "screenshots.export_size",
+                    "screenshots.export_folder",
+                    "screenshots.record_kind",
+                    "screenshots.record_system_audio",
+                    "screenshots.record_quick_access",
+                    "screenshots.record_open_editor",
+                ] {
+                    let key = keys().find(|key| key.key == name).expect(name);
+                    let expected = os == Os::Macos && (!key.dev_build || dev_build);
+                    let write = check_write(key, &env);
+                    assert_eq!(
+                        write.is_ok(),
+                        expected,
+                        "{os:?} dev={dev_build} {name}: {:?}",
+                        write.err().map(|error| error.message)
+                    );
+                    assert_eq!(describe(key, &json, &env).available, expected, "{name}");
+                }
+                // Still-image options remain macOS-only.
+                for name in [
+                    "screenshots.hotkey",
+                    "screenshots.area_hotkey",
+                    "screenshots.format",
+                    "screenshots.save_file",
+                    "screenshots.copy_file",
+                    "screenshots.quick_access",
+                    "screenshots.confirm_delete",
+                    "screenshots.destination",
+                    "screenshots.history_enabled",
+                ] {
+                    let key = keys().find(|key| key.key == name).expect(name);
+                    let expected = os == Os::Macos && (!key.dev_build || dev_build);
+                    let write = check_write(key, &env);
+                    assert_eq!(
+                        write.is_ok(),
+                        expected,
+                        "{os:?} dev={dev_build} {name}: {:?}",
+                        write.err().map(|error| error.message)
+                    );
+                    assert_eq!(describe(key, &json, &env).available, expected, "{name}");
                 }
             }
         }

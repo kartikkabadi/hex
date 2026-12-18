@@ -1,20 +1,147 @@
-//! Labs › Screenshots' settings (macOS): its shortcut and folder, and how
-//! a recording is encoded.
+//! Labs › Screenshots' settings: stills on macOS, and screen recordings on
+//! macOS, Windows and Linux, with their shortcut, folder, encoding and
+//! delivery choices.
 
 use super::*;
 
-/// Where Labs › Screenshots saves, and the shortcut that starts one. The
-/// Lab's switch is `labs.screenshots`.
+#[cfg(test)]
+mod default_tests;
+mod workflow;
+
+/// Recording became its own Lab; legacy settings inherit it only when it was
+/// actually available before (Labs › Screenshots and Annotate on).
+pub(super) const SCREEN_RECORDING_LAB_MIGRATION: &str = "screen-recording-lab";
+
+#[allow(unused_imports)]
+#[cfg(test)]
+pub use workflow::SCREENSHOT_HISTORY_DAYS;
+pub use workflow::{
+    DEFAULT_SCREENSHOT_HISTORY_DAYS, ScreenshotCorner, ScreenshotDestination, ScreenshotToolbar,
+    screen_recording_on, screenshot_area_hotkey, screenshot_history_hotkey,
+    screenshot_screen_hotkey, screenshot_window_hotkey,
+};
+use workflow::{apply_workflow_screenshots, deserialize_history_days};
+
+/// What a still screenshot is saved as.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScreenshotFormat {
+    #[default]
+    Png,
+    Jpeg,
+}
+
+impl ScreenshotFormat {
+    /// Every choice, in the order the window shows them.
+    pub const ALL: [Self; 2] = [Self::Png, Self::Jpeg];
+
+    /// The English label the window shows.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Png => "PNG",
+            Self::Jpeg => "JPEG",
+        }
+    }
+
+    /// The `hex settings` value, and the serde name saved in
+    /// `settings.json`.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Png => "png",
+            Self::Jpeg => "jpeg",
+        }
+    }
+}
+
+/// The delays a still screenshot's timer offers, in seconds: Off (0), 2, 3,
+/// 5, or 10.
+pub const SCREENSHOT_TIMER_SECONDS: [u32; 5] = [0, 2, 3, 5, 10];
+
+/// The timer delay new dev screenshots start with, in seconds.
+pub const DEFAULT_SCREENSHOT_TIMER_SECONDS: u32 = 2;
+
+/// Where Labs › Screenshots saves, and the shortcuts that open the capture
+/// toolbar or capture directly. The Lab's switch is `labs.screenshots`.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default)]
 pub struct ScreenshotSettings {
-    /// Starts a screenshot: Command-Shift-4 by default.
+    /// Opens the capture toolbar: Control-Option-Command-1 by default in
+    /// macOS dev builds, Command-Shift-4 in stable macOS builds
+    /// (Control-Shift-4 off macOS).
     pub hotkey: HotkeyBinding,
-    /// Opens the recording toolbar: Command-Shift-5 by default.
+    /// Starts or stops a screen recording: Control-Option-Command-7 by
+    /// default in macOS dev builds, Command-Shift-5 in stable macOS builds;
+    /// unbound by default on Windows and Linux. `None` turns it off.
     pub record_hotkey: Option<HotkeyBinding>,
+    /// Copies the text on screen as text with OCR: Control-Option-Command-3
+    /// by default in macOS dev builds, Command-Shift-2 in stable macOS builds
+    /// (Control-Shift-2 off macOS). `None` turns it off.
+    pub text_hotkey: Option<HotkeyBinding>,
+    /// Captures an area directly, without opening the capture toolbar:
+    /// Control-Option-Command-2 by default in macOS dev builds, unbound
+    /// otherwise. `None` turns it off.
+    pub area_hotkey: Option<HotkeyBinding>,
+    /// Opens a window picker: Control-Option-Command-4 by default in macOS
+    /// dev builds, unbound otherwise. `None` turns it off.
+    pub window_hotkey: Option<HotkeyBinding>,
+    /// Captures the display under the pointer at once:
+    /// Control-Option-Command-5 by default in macOS dev builds, unbound
+    /// otherwise. `None` turns it off.
+    pub screen_hotkey: Option<HotkeyBinding>,
+    /// Toggles the private screenshot history overlay:
+    /// Control-Option-Command-6 by default in macOS dev builds, unbound
+    /// otherwise. `None` turns it off.
+    pub history_hotkey: Option<HotkeyBinding>,
     /// Where screenshots are saved; `None` is `<Pictures>/Hex`
     /// (`~/Pictures/Hex` on macOS).
     pub folder: Option<PathBuf>,
+    /// What a still screenshot is saved as: PNG by default.
+    pub format: ScreenshotFormat,
+    /// A JPEG screenshot's quality, 1 to 100; 90 by default.
+    pub jpeg_quality: u32,
+    /// The screen holds still while a still screenshot is chosen, so moving
+    /// windows and video don't change it.
+    pub freeze_screen: bool,
+    /// Delay when the picker timer is armed. Zero hides the timer control.
+    #[serde(deserialize_with = "deserialize_timer_seconds")]
+    pub timer_seconds: u32,
+    /// A window screenshot keeps the desktop wallpaper behind it.
+    pub window_wallpaper: bool,
+    /// Points of desktop kept around a window screenshot; 0 hugs the window.
+    pub window_padding: u32,
+    /// A window screenshot keeps the window's shadow.
+    pub window_shadow: bool,
+    /// Dev builds: a still screenshot goes only to the clipboard, without
+    /// saving a file in `folder`.
+    pub copy_only: bool,
+    /// Dev builds: a still screenshot keeps one pixel a point, so a Retina
+    /// display shoots at its size in points: a quarter of the pixels.
+    /// Independent of `scale_to_1x`, which is for recordings.
+    pub image_1x: bool,
+    /// Keeps private screenshot originals and previews locally (opt-in).
+    pub history_enabled: bool,
+    /// How many days private screenshot history keeps captures (1, 3, 7, or
+    /// 30; 7 by default).
+    #[serde(deserialize_with = "deserialize_history_days")]
+    pub history_days: u32,
+    /// Shows pointer coordinates and selection dimensions while picking.
+    pub cursor_info: bool,
+    /// Excludes Finder desktop icons while capturing (opt-in).
+    pub hide_desktop_icons: bool,
+    /// Where the selection toolbar rests (top by default).
+    pub toolbar_position: ScreenshotToolbar,
+    /// Which corner the quick-access stack rests in (bottom left by default).
+    pub stack_corner: ScreenshotCorner,
+    /// Saves a still screenshot as a file in `folder`.
+    pub save_file: bool,
+    /// Copies a still screenshot to the clipboard when captured.
+    pub copy_file: bool,
+    /// Shows quick-access cards for still screenshots.
+    pub quick_access: bool,
+    /// Asks before moving a quick-access card's file to Trash (off by default).
+    pub confirm_delete: bool,
+    /// Where a still screenshot opens automatically (none by default).
+    pub destination: ScreenshotDestination,
     /// A recording keeps one pixel a point, so a Retina display records at
     /// its size in points: a quarter of the pixels.
     pub scale_to_1x: bool,
@@ -37,14 +164,72 @@ pub struct ScreenshotSettings {
     pub record_microphone: String,
     /// A recording keeps what the computer plays.
     pub record_system_audio: bool,
+    /// Saves a recording as a movie file in `folder`.
+    pub record_save_file: bool,
+    /// Shows quick-access cards for recordings.
+    pub record_quick_access: bool,
+    /// Copies a recording's movie file when it finishes.
+    pub record_copy_file: bool,
+    /// Opens a finished recording in the video editor (off by default).
+    pub record_open_editor: bool,
 }
 
-impl Default for ScreenshotSettings {
-    fn default() -> Self {
+/// A saved timer delay must be one of [`SCREENSHOT_TIMER_SECONDS`]; a stale
+/// value saved by an older build falls back to the 2-second default. An
+/// explicit 0 is Off and stays Off.
+fn deserialize_timer_seconds<'de, D>(deserializer: D) -> Result<u32, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let seconds = u32::deserialize(deserializer)?;
+    Ok(normalize_timer_seconds(seconds))
+}
+
+/// `seconds` when it is an offered timer delay, else the 2-second default.
+fn normalize_timer_seconds(seconds: u32) -> u32 {
+    if SCREENSHOT_TIMER_SECONDS.contains(&seconds) {
+        seconds
+    } else {
+        DEFAULT_SCREENSHOT_TIMER_SECONDS
+    }
+}
+
+impl ScreenshotSettings {
+    /// The defaults stable builds and non-Mac builds keep.
+    pub(super) fn stable_defaults() -> Self {
         Self {
-            hotkey: HotkeyBinding::screenshot_default(),
-            record_hotkey: Some(HotkeyBinding::screenshot_record_default()),
+            hotkey: HotkeyBinding::screenshot_stable_default(),
+            record_hotkey: if cfg!(target_os = "macos") {
+                Some(HotkeyBinding::screenshot_record_stable_default())
+            } else {
+                None
+            },
+            text_hotkey: Some(HotkeyBinding::screenshot_text_stable_default()),
+            area_hotkey: None,
+            window_hotkey: None,
+            screen_hotkey: None,
+            history_hotkey: None,
             folder: None,
+            format: ScreenshotFormat::Png,
+            jpeg_quality: 90,
+            freeze_screen: true,
+            timer_seconds: DEFAULT_SCREENSHOT_TIMER_SECONDS,
+            window_wallpaper: false,
+            window_padding: 0,
+            window_shadow: false,
+            copy_only: false,
+            image_1x: false,
+            history_enabled: false,
+            history_days: DEFAULT_SCREENSHOT_HISTORY_DAYS,
+            cursor_info: false,
+            hide_desktop_icons: false,
+            toolbar_position: ScreenshotToolbar::Top,
+            stack_corner: ScreenshotCorner::BottomLeft,
+            save_file: true,
+            copy_file: true,
+            quick_access: true,
+            confirm_delete: false,
+            destination: ScreenshotDestination::None,
             scale_to_1x: false,
             max_resolution: MaxResolution::Original,
             frame_rate: 60,
@@ -55,6 +240,28 @@ impl Default for ScreenshotSettings {
             record_kind: RecordKind::Area,
             record_microphone: RECORD_MICROPHONE_DEFAULT.into(),
             record_system_audio: false,
+            record_save_file: true,
+            record_quick_access: true,
+            record_copy_file: false,
+            record_open_editor: false,
+        }
+    }
+}
+
+impl Default for ScreenshotSettings {
+    fn default() -> Self {
+        if cfg!(target_os = "macos") && crate::dev_build::is_dev_build() {
+            let mut settings = Self::stable_defaults();
+            settings.hotkey = HotkeyBinding::screenshot_default();
+            settings.record_hotkey = Some(HotkeyBinding::screenshot_record_default());
+            settings.text_hotkey = Some(HotkeyBinding::screenshot_text_default());
+            settings.area_hotkey = HotkeyBinding::screenshot_area_default();
+            settings.window_hotkey = HotkeyBinding::screenshot_window_default();
+            settings.screen_hotkey = HotkeyBinding::screenshot_screen_default();
+            settings.history_hotkey = HotkeyBinding::screenshot_history_default();
+            settings
+        } else {
+            Self::stable_defaults()
         }
     }
 }
@@ -366,14 +573,47 @@ impl ScreenshotSettings {
 }
 
 impl AppSettings {
+    /// Apply the new still defaults once, keeping later choices on reload.
+    pub(super) fn migrate_screenshot_defaults(&mut self) {
+        // Earlier builds wrote false even when Freeze screen was never touched.
+        // Move that default once, then respect later opt-outs.
+        if cfg!(target_os = "macos") && !self.has_migration(SCREENSHOT_FREEZE_MIGRATION) {
+            self.screenshots.freeze_screen = true;
+            self.migrations.push(SCREENSHOT_FREEZE_MIGRATION.into());
+        }
+        if cfg!(target_os = "macos")
+            && crate::dev_build::is_dev_build()
+            && !self.has_migration(SCREENSHOT_TIMER_DEFAULT_MIGRATION)
+        {
+            if self.screenshots.timer_seconds == 0 {
+                self.screenshots.timer_seconds = DEFAULT_SCREENSHOT_TIMER_SECONDS;
+            }
+            self.migrations
+                .push(SCREENSHOT_TIMER_DEFAULT_MIGRATION.into());
+        }
+        // Recording used to be part of Labs › Screenshots and needed Annotate
+        // on macOS. Only a Mac upgrade keeps recording active, with its
+        // shortcut and preferences, and only when it was actually available
+        // before; new settings never get this Lab enabled by default, and
+        // other OSes never inherit it from the old shared screenshots switch.
+        if cfg!(target_os = "macos") && !self.has_migration(SCREEN_RECORDING_LAB_MIGRATION) {
+            #[cfg(hex_capture)]
+            if self.labs.screenshots && self.capture.enabled {
+                self.labs.screen_recording = true;
+            }
+            self.migrations.push(SCREEN_RECORDING_LAB_MIGRATION.into());
+        }
+    }
+
     /// A record shortcut that shares Annotate's capture or replay shortcut is
-    /// cleared: Annotate's shortcuts aren't filtered at runtime the way the
-    /// record one is, so the chord would still start a whole-screen recording,
-    /// and a record saved on the replay shortcut turned replay off with the
-    /// Lab off. Runs after every repair that can reset `capture.hotkey`, since
-    /// a reset puts Annotate back on its default and the record shortcut may
-    /// be saved there, and when the Lab turns on, since with it off Annotate
-    /// may take the record shortcut's key.
+    /// cleared where that chord would start an Annotate capture instead of a
+    /// recording: always on macOS, whose Annotate shortcuts aren't filtered at
+    /// runtime the way the record one is, and on Windows and Linux while
+    /// Annotate is on. Runs after every repair that can reset
+    /// `capture.hotkey`, since a reset puts Annotate back on its default and
+    /// the record shortcut may be saved there, and when Labs › Screen
+    /// recording turns on while Annotate is on. With Annotate off on Windows
+    /// and Linux, recording keeps its configured shortcut.
     #[cfg(hex_capture)]
     pub(crate) fn clear_record_shortcut_sharing_capture(&mut self) {
         let shared = self
@@ -381,12 +621,15 @@ impl AppSettings {
             .record_hotkey
             .as_ref()
             .is_some_and(|record| {
-                record.overlaps(&self.capture.hotkey)
-                    || self
+                let capture = record.overlaps(&self.capture.hotkey)
+                    && (cfg!(target_os = "macos") || self.capture.enabled);
+                let replay = cfg!(target_os = "macos")
+                    && self
                         .capture
                         .replay_hotkey
                         .as_ref()
-                        .is_some_and(|replay| record.overlaps(replay))
+                        .is_some_and(|replay| record.overlaps(replay));
+                capture || replay
             });
         if shared {
             tracing::warn!("cleared a record shortcut that shares Annotate's capture shortcut");
@@ -394,7 +637,7 @@ impl AppSettings {
         }
     }
 
-    /// The screenshot shortcut while it takes effect: macOS, the Lab on,
+    /// The capture toolbar shortcut while it takes effect: macOS, the Lab on,
     /// and sharing no key with another active shortcut.
     pub fn active_screenshot_hotkey(&self) -> Option<&HotkeyBinding> {
         (cfg!(target_os = "macos") && self.labs.screenshots)
@@ -402,10 +645,17 @@ impl AppSettings {
             .filter(|binding| !self.hotkey_in_use(HotkeySlot::Screenshot, binding))
     }
 
-    /// The record shortcut while it takes effect: the screenshot shortcut's
-    /// conditions, Annotate on (its recorder makes the movie), and bound.
+    /// The record shortcut while it takes effect: a capture build, Labs ›
+    /// Screen recording on, bound, and sharing no key with another active
+    /// shortcut. Independent of Annotate and Labs › Screenshots. On Windows
+    /// and Linux Save file must be on, so an imported save-off preference
+    /// keeps the shortcut inactive until the user turns Save file on; the Lab
+    /// itself stays available for the window to offer that fix.
     pub fn active_screenshot_record_hotkey(&self) -> Option<&HotkeyBinding> {
         if !self.screenshot_recording_available() {
+            return None;
+        }
+        if !cfg!(target_os = "macos") && !self.screenshots.record_save_file {
             return None;
         }
         self.screenshots
@@ -415,11 +665,20 @@ impl AppSettings {
     }
 
     /// Labs › Unified capture's Annotate shortcut while it takes effect:
-    /// ⌘⇧6, beside ⌘⇧4 and ⌘⇧5, with the Lab and Annotate on. It's never
-    /// saved or chosen, so any shortcut of the user's on that chord keeps
-    /// it, in use or not.
+    /// ⌘⇧6, beside ⌘⇧4 and ⌘⇧5, with Annotate and Labs › Screenshots on, and
+    /// a dev build's unified bar or a stable build's saved switch. It's never
+    /// saved or chosen, so any shortcut of the user's on that chord keeps it,
+    /// in use or not.
     pub fn active_screenshot_annotate_hotkey(&self) -> Option<HotkeyBinding> {
-        if !(self.screenshot_recording_available() && self.labs.unified_capture) {
+        #[cfg(hex_capture)]
+        let capture = self.capture_on();
+        #[cfg(not(hex_capture))]
+        let capture = false;
+        if !cfg!(target_os = "macos")
+            || !self.labs.screenshots
+            || !capture
+            || !crate::labs::unified_picker(self.labs.unified_capture)
+        {
             return None;
         }
         let binding = annotate_binding();
@@ -427,16 +686,6 @@ impl AppSettings {
             .filter_map(|slot| slot.get(self))
             .any(|other| binding.overlaps(other));
         (!taken).then_some(binding)
-    }
-
-    /// Whether Labs › Screenshots can record: macOS, the Lab on, and
-    /// Annotate on, since a recording is an Annotate capture.
-    pub fn screenshot_recording_available(&self) -> bool {
-        #[cfg(hex_capture)]
-        let capture = self.capture_on();
-        #[cfg(not(hex_capture))]
-        let capture = false;
-        cfg!(target_os = "macos") && self.labs.screenshots && capture
     }
 }
 
@@ -453,7 +702,24 @@ pub fn screenshot_settings() -> ScreenshotSettings {
     for choice in pending.iter() {
         choice(&mut settings);
     }
-    settings
+    effective_screenshot_settings(settings, crate::dev_build::is_dev_build())
+}
+
+/// The effective screenshot settings for a capture: stable builds keep the
+/// saved file and apply their dev defaults, while Windows and Linux preserve
+/// an explicit Save off choice and ignore options their backend lacks.
+fn effective_screenshot_settings(
+    mut settings: ScreenshotSettings,
+    dev_build: bool,
+) -> ScreenshotSettings {
+    let saved_save_file = settings.record_save_file;
+    if !dev_build {
+        settings = settings.restore_dev_defaults();
+    }
+    if !cfg!(target_os = "macos") {
+        settings.record_save_file = saved_save_file;
+    }
+    settings.restore_unsupported_recording_defaults()
 }
 
 /// A change to the screenshot settings made before it's saved.
@@ -486,7 +752,7 @@ pub fn settle_screenshot_choices(count: usize) {
     pending.drain(..count);
 }
 
-/// The screenshot shortcut the session tap takes, while the Lab is on.
+/// The capture toolbar shortcut the session tap takes, while the Lab is on.
 pub fn screenshot_hotkey() -> Option<RuntimeHotkey> {
     *SCREENSHOT_HOTKEY
         .get_or_init(Default::default)
@@ -494,14 +760,15 @@ pub fn screenshot_hotkey() -> Option<RuntimeHotkey> {
         .unwrap_or_else(|error| error.into_inner())
 }
 
-/// Command-Shift-6, the key after the screenshot and record shortcuts'.
+/// Command-Shift-6, the key after the stable screenshot and record
+/// shortcuts' chords.
 fn annotate_binding() -> HotkeyBinding {
     HotkeyBinding {
         key: Some(super::HotkeyKey {
             code: 22,
             label: "6".into(),
         }),
-        ..HotkeyBinding::screenshot_default()
+        ..HotkeyBinding::screenshot_stable_default()
     }
 }
 
@@ -522,6 +789,16 @@ pub fn screenshot_record_hotkey() -> Option<RuntimeHotkey> {
         .unwrap_or_else(|error| error.into_inner())
 }
 
+/// The text (OCR) shortcut the session tap takes, while it takes effect;
+/// Labs › Screenshots' tap reads it beside the screenshot and record
+/// shortcuts.
+pub fn screenshot_text_hotkey() -> Option<RuntimeHotkey> {
+    *SCREENSHOT_TEXT_HOTKEY
+        .get_or_init(Default::default)
+        .read()
+        .unwrap_or_else(|error| error.into_inner())
+}
+
 pub(super) fn apply_screenshots(settings: &AppSettings) {
     *SCREENSHOT_ANNOTATE_HOTKEY
         .get_or_init(Default::default)
@@ -536,6 +813,13 @@ pub(super) fn apply_screenshots(settings: &AppSettings) {
         .unwrap_or_else(|error| error.into_inner()) = settings
         .active_screenshot_record_hotkey()
         .map(HotkeyBinding::runtime);
+    *SCREENSHOT_TEXT_HOTKEY
+        .get_or_init(Default::default)
+        .write()
+        .unwrap_or_else(|error| error.into_inner()) = settings
+        .active_screenshot_text_hotkey()
+        .map(HotkeyBinding::runtime);
+    apply_workflow_screenshots(settings);
     *SCREENSHOT_SETTINGS
         .get_or_init(Default::default)
         .write()
@@ -546,33 +830,77 @@ pub(super) fn apply_screenshots(settings: &AppSettings) {
         .unwrap_or_else(|error| error.into_inner()) = settings
         .active_screenshot_hotkey()
         .map(HotkeyBinding::runtime);
+    // Private screenshot history is mac + capture only, dev-only until
+    // graduated, and needs Labs › Screenshots on. The saved retention is
+    // always applied so turning history off or running stable keeps the
+    // user's saved days ready for when collection is available.
+    #[cfg(all(target_os = "macos", hex_capture))]
+    crate::history::captures::archive_configure(
+        crate::labs::screenshots()
+            && crate::dev_build::is_dev_build()
+            && settings.screenshots.history_enabled,
+        settings.screenshots.history_days,
+    );
 }
 
 static SCREENSHOT_SETTINGS: OnceLock<RwLock<ScreenshotSettings>> = OnceLock::new();
 static SCREENSHOT_HOTKEY: OnceLock<RwLock<Option<RuntimeHotkey>>> = OnceLock::new();
 static SCREENSHOT_RECORD_HOTKEY: OnceLock<RwLock<Option<RuntimeHotkey>>> = OnceLock::new();
+static SCREENSHOT_TEXT_HOTKEY: OnceLock<RwLock<Option<RuntimeHotkey>>> = OnceLock::new();
 static SCREENSHOT_ANNOTATE_HOTKEY: OnceLock<RwLock<Option<RuntimeHotkey>>> = OnceLock::new();
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn dev_mac_defaults() -> bool {
+        cfg!(target_os = "macos") && crate::dev_build::is_dev_build()
+    }
+
     #[test]
     #[cfg(all(target_os = "macos", hex_capture))]
-    fn unified_captures_annotate_shortcut_is_command_shift_6_unless_its_taken() {
+    fn unified_captures_annotate_shortcut_follows_screenshots_on_dev_and_its_switch_on_stable() {
         let mut settings = AppSettings::default();
         settings.labs.screenshots = true;
         settings.capture.enabled = true;
-        // Only with Labs › Unified capture.
-        assert_eq!(settings.active_screenshot_annotate_hotkey(), None);
-        settings.labs.unified_capture = true;
+        // A dev build carries ⌘⇧6 with Screenshots, without writing its switch.
+        assert!(!settings.labs.unified_capture);
         let six = settings
             .active_screenshot_annotate_hotkey()
-            .expect("⌘⇧6 while the Lab and Annotate are on");
+            .expect("⌘⇧6 while Screenshots and Annotate are on");
         assert_eq!(six.key.as_ref().map(|key| key.code), Some(22));
-        assert_eq!(six.modifiers, HotkeyBinding::screenshot_default().modifiers);
+        assert_eq!(
+            six.modifiers,
+            HotkeyModifiers {
+                command: Some(ModifierSide::Either),
+                shift: Some(ModifierSide::Either),
+                ..HotkeyModifiers::default()
+            }
+        );
         assert!(!six.overlaps(&settings.screenshots.hotkey));
         assert!(!six.overlaps(settings.screenshots.record_hotkey.as_ref().unwrap()));
+        assert!(
+            !settings.labs.unified_capture,
+            "the saved switch is untouched"
+        );
+
+        // A stable build keeps Labs › Unified capture's own switch.
+        {
+            let _stable = crate::dev_build::pretend_stable();
+            assert_eq!(settings.active_screenshot_annotate_hotkey(), None);
+            let mut stable_on = AppSettings::default();
+            stable_on.labs.screenshots = true;
+            stable_on.labs.unified_capture = true;
+            stable_on.capture.enabled = true;
+            assert_eq!(
+                stable_on.active_screenshot_annotate_hotkey(),
+                Some(six.clone())
+            );
+            assert!(
+                stable_on.labs.unified_capture,
+                "the saved switch is untouched"
+            );
+        }
 
         // A recording is an Annotate capture, and so is this.
         settings.capture.enabled = false;
@@ -580,8 +908,119 @@ mod tests {
         settings.capture.enabled = true;
 
         // The user's own shortcut on that chord keeps it.
-        settings.screenshots.record_hotkey = Some(six.clone());
+        settings.screenshots.record_hotkey = Some(six);
         assert_eq!(settings.active_screenshot_annotate_hotkey(), None);
+    }
+
+    #[test]
+    fn the_text_shortcut_uses_the_build_default_and_saved_files_keep_their_choice() {
+        let defaults = ScreenshotSettings::default();
+        let text = defaults
+            .text_hotkey
+            .clone()
+            .expect("the text shortcut is on by default");
+        assert_eq!(text, HotkeyBinding::screenshot_text_default());
+        if cfg!(target_os = "macos") && crate::dev_build::is_dev_build() {
+            assert_eq!(text.key.as_ref().map(|key| key.code), Some(20));
+            assert!(text.modifiers.control.is_some());
+            assert!(text.modifiers.option.is_some());
+            assert!(text.modifiers.command.is_some());
+            assert!(text.modifiers.shift.is_none());
+        } else if cfg!(target_os = "macos") {
+            assert_eq!(text.key.as_ref().map(|key| key.code), Some(19));
+            assert!(text.modifiers.command.is_some());
+            assert!(text.modifiers.shift.is_some());
+        }
+        // The three Screenshots shortcuts never share a key by default.
+        assert!(!text.overlaps(&defaults.hotkey));
+        assert_eq!(
+            defaults.record_hotkey,
+            if cfg!(target_os = "macos") {
+                Some(HotkeyBinding::screenshot_record_default())
+            } else {
+                None
+            }
+        );
+        if let Some(record) = defaults.record_hotkey.as_ref() {
+            assert!(!text.overlaps(record));
+        }
+
+        // A file saved before the text shortcut existed takes the default;
+        // one that turned it off stays off.
+        let saved: ScreenshotSettings = serde_json::from_str(r#"{"quality":"low"}"#).unwrap();
+        assert_eq!(
+            saved.text_hotkey,
+            Some(HotkeyBinding::screenshot_text_default())
+        );
+        let off = ScreenshotSettings {
+            text_hotkey: None,
+            ..ScreenshotSettings::default()
+        };
+        let json = serde_json::to_value(&off).unwrap();
+        assert_eq!(json["text_hotkey"], serde_json::Value::Null);
+        let reloaded: ScreenshotSettings = serde_json::from_value(json).unwrap();
+        assert_eq!(reloaded.text_hotkey, None);
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn the_text_shortcut_needs_a_dev_build_and_the_lab_and_reads_text_without_annotate() {
+        let mut settings = AppSettings::default();
+        assert_eq!(
+            settings.active_screenshot_text_hotkey(),
+            None,
+            "the Lab is off"
+        );
+        settings.labs.screenshots = true;
+        let text = settings
+            .screenshots
+            .text_hotkey
+            .clone()
+            .expect("bound by default");
+        assert_eq!(settings.active_screenshot_text_hotkey(), Some(&text));
+
+        // Turned off, nothing matches it.
+        settings.screenshots.text_hotkey = None;
+        assert_eq!(settings.active_screenshot_text_hotkey(), None);
+        settings.screenshots.text_hotkey = Some(text.clone());
+
+        // A stable build keeps the saved shortcut but never runs it.
+        {
+            let _stable = crate::dev_build::pretend_stable();
+            assert_eq!(settings.active_screenshot_text_hotkey(), None);
+        }
+
+        // With the Lab off, the saved shortcut waits.
+        settings.labs.screenshots = false;
+        assert_eq!(settings.active_screenshot_text_hotkey(), None);
+        assert_eq!(settings.screenshots.text_hotkey, Some(text));
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn an_existing_saved_shortcut_keeps_its_key_over_the_text_shortcut() {
+        let mut settings = AppSettings::default();
+        settings.labs.screenshots = true;
+        let text = settings
+            .screenshots
+            .text_hotkey
+            .clone()
+            .expect("bound by default");
+        assert_eq!(settings.active_screenshot_text_hotkey(), Some(&text));
+
+        // The user's own shortcut on the text chord wins, and the text
+        // shortcut stays saved for when the key frees up.
+        settings.raw_dictation_hotkey = Some(text.clone());
+        assert_eq!(settings.active_screenshot_text_hotkey(), None);
+        assert_eq!(settings.screenshots.text_hotkey, Some(text.clone()));
+
+        settings.raw_dictation_hotkey = None;
+        assert_eq!(settings.active_screenshot_text_hotkey(), Some(&text));
+
+        // The text shortcut is the lower priority: it never makes another
+        // shortcut's chord in use.
+        assert!(!settings.hotkey_in_use(HotkeySlot::RawDictation, &text));
+        assert!(!settings.hotkey_in_use(HotkeySlot::Dictation, &text));
     }
 
     #[test]
@@ -623,6 +1062,244 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn screenshot_freeze_migrates_the_old_default_only_once() {
+        let mut settings = AppSettings::default();
+        settings
+            .migrations
+            .retain(|id| id != SCREENSHOT_FREEZE_MIGRATION);
+        settings.screenshots.freeze_screen = false;
+        settings.migrate_screenshot_defaults();
+        assert!(settings.screenshots.freeze_screen);
+        settings.screenshots.freeze_screen = false;
+        settings.migrate_screenshot_defaults();
+        assert!(!settings.screenshots.freeze_screen);
+    }
+
+    #[test]
+    fn a_still_screenshot_defaults_to_png_and_saved_files_without_the_options_still_load() {
+        let defaults = ScreenshotSettings::default();
+        assert_eq!(defaults.format, ScreenshotFormat::Png);
+        assert_eq!(defaults.jpeg_quality, 90);
+        assert!(defaults.freeze_screen);
+        assert_eq!(defaults.timer_seconds, 2);
+        assert!(!defaults.window_wallpaper);
+        assert_eq!(defaults.window_padding, 0);
+        assert!(!defaults.window_shadow);
+        assert!(!defaults.copy_only);
+        assert!(!defaults.image_1x);
+
+        // A file saved before these options could be chosen loads their
+        // defaults and keeps what it had.
+        let saved: ScreenshotSettings = serde_json::from_str(r#"{"quality":"low"}"#).unwrap();
+        assert_eq!(saved.timer_seconds, 2);
+        assert_eq!(saved.quality, RecordingQuality::Low);
+        assert_eq!(saved.format, ScreenshotFormat::Png);
+        assert_eq!(saved.jpeg_quality, 90);
+        assert!(saved.freeze_screen);
+        assert!(!saved.window_wallpaper);
+        assert_eq!(saved.window_padding, 0);
+        assert!(!saved.window_shadow);
+        assert!(!saved.copy_only);
+        assert!(!saved.image_1x);
+
+        let jpeg = ScreenshotSettings {
+            format: ScreenshotFormat::Jpeg,
+            jpeg_quality: 72,
+            ..defaults
+        };
+        let json = serde_json::to_value(&jpeg).unwrap();
+        assert_eq!(json["format"], "jpeg");
+        assert_eq!(json["jpeg_quality"], 72);
+        assert_eq!(
+            serde_json::from_value::<ScreenshotSettings>(json).unwrap(),
+            jpeg
+        );
+        assert_eq!(
+            ScreenshotFormat::ALL.map(|format| serde_json::to_value(format).unwrap()),
+            ["png", "jpeg"],
+            "the values `hex settings` takes are the saved names"
+        );
+        assert_eq!(
+            ScreenshotFormat::ALL.map(ScreenshotFormat::id),
+            ["png", "jpeg"]
+        );
+        assert_eq!(
+            ScreenshotFormat::ALL.map(ScreenshotFormat::name),
+            ["PNG", "JPEG"]
+        );
+    }
+
+    #[test]
+    fn saved_timer_delays_keep_off_and_supported_values_and_normalize_stale_ones() {
+        for seconds in SCREENSHOT_TIMER_SECONDS {
+            let saved: ScreenshotSettings =
+                serde_json::from_str(&format!(r#"{{"timer_seconds":{seconds}}}"#)).unwrap();
+            assert_eq!(saved.timer_seconds, seconds);
+        }
+        // Stale delays from an older build fall back to the 2-second default,
+        // and a file without the field takes the new default too.
+        for stale in [1, 4, 6, 7, 20, 30, 60, 61] {
+            let saved: ScreenshotSettings =
+                serde_json::from_str(&format!(r#"{{"timer_seconds":{stale}}}"#)).unwrap();
+            assert_eq!(saved.timer_seconds, 2, "{stale}");
+        }
+        let missing: ScreenshotSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(missing.timer_seconds, 2);
+    }
+
+    #[test]
+    fn for_still_keeps_the_new_options_in_a_dev_build_and_defaults_only_them_in_a_stable_one() {
+        let saved = ScreenshotSettings {
+            folder: Some(std::env::temp_dir().join("for-still")),
+            format: ScreenshotFormat::Jpeg,
+            jpeg_quality: 55,
+            freeze_screen: false,
+            timer_seconds: 10,
+            window_wallpaper: true,
+            window_padding: 24,
+            window_shadow: true,
+            copy_only: true,
+            image_1x: true,
+            history_enabled: true,
+            history_days: 30,
+            cursor_info: true,
+            hide_desktop_icons: true,
+            toolbar_position: ScreenshotToolbar::None,
+            stack_corner: ScreenshotCorner::TopRight,
+            save_file: false,
+            copy_file: false,
+            quick_access: false,
+            destination: ScreenshotDestination::Pin,
+            area_hotkey: Some(HotkeyBinding::screenshot_default()),
+            scale_to_1x: true,
+            frame_rate: 30,
+            quality: RecordingQuality::Low,
+            record_codec: RecordingCodec::Hevc,
+            record_save_file: false,
+            record_quick_access: false,
+            record_copy_file: true,
+            record_open_editor: true,
+            ..ScreenshotSettings::default()
+        };
+        assert_eq!(
+            saved.for_still(),
+            saved,
+            "a dev build takes the new options as saved"
+        );
+        let off = ScreenshotSettings {
+            timer_seconds: 0,
+            ..ScreenshotSettings::default()
+        };
+        assert_eq!(
+            off.for_still().timer_seconds,
+            0,
+            "an explicit Off stays off in a dev build"
+        );
+        let stale = ScreenshotSettings {
+            timer_seconds: 60,
+            ..ScreenshotSettings::default()
+        };
+        assert_eq!(
+            stale.for_still().timer_seconds,
+            2,
+            "a stale delay takes the new default"
+        );
+
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            let _stable = crate::dev_build::pretend_stable();
+            let still = saved.for_still();
+            assert_eq!(still.format, ScreenshotFormat::Png);
+            assert_eq!(still.jpeg_quality, 90);
+            assert!(still.freeze_screen);
+            assert_eq!(still.timer_seconds, 0);
+            assert!(!still.window_wallpaper);
+            assert_eq!(still.window_padding, 0);
+            assert!(!still.window_shadow);
+            assert!(!still.copy_only);
+            assert!(!still.image_1x);
+            assert!(!still.history_enabled);
+            assert_eq!(still.history_days, 7);
+            assert!(!still.cursor_info);
+            assert!(!still.hide_desktop_icons);
+            assert_eq!(still.toolbar_position, ScreenshotToolbar::Top);
+            assert_eq!(still.stack_corner, ScreenshotCorner::BottomLeft);
+            assert!(still.save_file && still.copy_file && still.quick_access);
+            assert_eq!(still.destination, ScreenshotDestination::None);
+            assert!(still.record_save_file && still.record_quick_access);
+            assert!(!still.record_copy_file && !still.record_open_editor);
+            assert!(still.area_hotkey.is_none());
+            assert!(still.window_hotkey.is_none());
+            assert!(still.screen_hotkey.is_none());
+            assert!(still.history_hotkey.is_none());
+
+            // Every preference stable had before these options is kept.
+            assert_eq!(still.folder, saved.folder);
+            assert_eq!(still.scale_to_1x, saved.scale_to_1x);
+            assert_eq!(still.frame_rate, saved.frame_rate);
+            assert_eq!(still.quality, saved.quality);
+            assert_eq!(still.record_codec, saved.record_codec);
+            assert_eq!(still.hotkey, saved.hotkey);
+            assert_eq!(still.record_hotkey, saved.record_hotkey);
+            assert_eq!(still.text_hotkey, saved.text_hotkey);
+            assert_eq!(still.record_microphone, saved.record_microphone);
+            assert_eq!(still.record_system_audio, saved.record_system_audio);
+        }
+    }
+
+    #[test]
+    fn copy_only_and_image_1x_are_still_options_independent_of_recording_scale_to_1x() {
+        let defaults = ScreenshotSettings::default();
+        assert!(!defaults.copy_only);
+        assert!(!defaults.image_1x);
+        assert!(!defaults.scale_to_1x);
+
+        let saved: ScreenshotSettings =
+            serde_json::from_str(r#"{"copy_only":true,"image_1x":true,"scale_to_1x":true}"#)
+                .unwrap();
+        assert!(saved.copy_only);
+        assert!(saved.image_1x);
+        assert!(saved.scale_to_1x);
+        let json = serde_json::to_value(&saved).unwrap();
+        assert_eq!(json["copy_only"], true);
+        assert_eq!(json["image_1x"], true);
+        assert_eq!(
+            serde_json::from_value::<ScreenshotSettings>(json).unwrap(),
+            saved
+        );
+
+        // The recording's 1x choice never turns on a still's.
+        let recording_only: ScreenshotSettings =
+            serde_json::from_str(r#"{"scale_to_1x":true}"#).unwrap();
+        assert!(!recording_only.copy_only);
+        assert!(!recording_only.image_1x);
+        assert!(recording_only.scale_to_1x);
+
+        // A still's 1x choice never changes the recording's.
+        let still_only = ScreenshotSettings {
+            image_1x: true,
+            ..ScreenshotSettings::default()
+        };
+        assert!(still_only.image_1x);
+        assert!(!still_only.scale_to_1x);
+
+        let dev = saved.for_still();
+        assert!(dev.copy_only);
+        assert!(dev.image_1x);
+        assert!(dev.scale_to_1x);
+
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            let _stable = crate::dev_build::pretend_stable();
+            let still = saved.for_still();
+            assert!(!still.copy_only);
+            assert!(!still.image_1x);
+            assert!(still.scale_to_1x, "stable keeps the recording option");
+        }
+    }
+
     #[test]
     fn default_folder_resolves_to_pictures_hex_and_custom_folder_overrides() {
         let mut settings = ScreenshotSettings::default();
@@ -660,5 +1337,514 @@ mod tests {
         let reloaded: ScreenshotSettings = serde_json::from_str(&json).unwrap();
         assert_eq!(reloaded.folder, Some(custom.clone()));
         assert_eq!(reloaded.folder(), custom);
+    }
+
+    #[test]
+    fn new_screenshot_options_default_round_trip_and_normalize_history_days() {
+        let defaults = ScreenshotSettings::default();
+        if dev_mac_defaults() {
+            assert!(defaults.area_hotkey.is_some());
+            assert!(defaults.window_hotkey.is_some());
+            assert!(defaults.screen_hotkey.is_some());
+            assert!(defaults.history_hotkey.is_some());
+        } else {
+            assert!(defaults.area_hotkey.is_none());
+            assert!(defaults.window_hotkey.is_none());
+            assert!(defaults.screen_hotkey.is_none());
+            assert!(defaults.history_hotkey.is_none());
+        }
+        assert!(!defaults.history_enabled);
+        assert_eq!(defaults.history_days, 7);
+        assert!(!defaults.cursor_info);
+        assert!(!defaults.hide_desktop_icons);
+        assert_eq!(defaults.toolbar_position, ScreenshotToolbar::Top);
+        assert_eq!(defaults.stack_corner, ScreenshotCorner::BottomLeft);
+        assert!(defaults.save_file && defaults.copy_file && defaults.quick_access);
+        assert_eq!(defaults.destination, ScreenshotDestination::None);
+        assert!(!defaults.confirm_delete);
+        assert!(defaults.record_save_file && defaults.record_quick_access);
+        assert!(!defaults.record_copy_file && !defaults.record_open_editor);
+
+        assert_eq!(
+            ScreenshotToolbar::ALL,
+            [
+                ScreenshotToolbar::Top,
+                ScreenshotToolbar::Bottom,
+                ScreenshotToolbar::Center,
+                ScreenshotToolbar::None,
+            ]
+        );
+        assert_eq!(
+            ScreenshotToolbar::ALL.map(ScreenshotToolbar::id),
+            ["top", "bottom", "center", "none"]
+        );
+        assert_eq!(
+            ScreenshotToolbar::ALL.map(ScreenshotToolbar::name),
+            ["Top", "Bottom", "Center", "None"]
+        );
+        assert_eq!(
+            ScreenshotToolbar::ALL.map(|toolbar| serde_json::to_value(toolbar).unwrap()),
+            ["top", "bottom", "center", "none"]
+        );
+
+        assert_eq!(
+            ScreenshotCorner::ALL,
+            [
+                ScreenshotCorner::BottomLeft,
+                ScreenshotCorner::BottomRight,
+                ScreenshotCorner::TopLeft,
+                ScreenshotCorner::TopRight,
+            ]
+        );
+        assert_eq!(
+            ScreenshotCorner::ALL.map(ScreenshotCorner::id),
+            ["bottom_left", "bottom_right", "top_left", "top_right"]
+        );
+        assert_eq!(
+            ScreenshotCorner::ALL.map(ScreenshotCorner::name),
+            ["Bottom left", "Bottom right", "Top left", "Top right"]
+        );
+        assert_eq!(
+            ScreenshotCorner::ALL.map(|corner| serde_json::to_value(corner).unwrap()),
+            ["bottom_left", "bottom_right", "top_left", "top_right"]
+        );
+
+        assert_eq!(
+            ScreenshotDestination::ALL,
+            [
+                ScreenshotDestination::None,
+                ScreenshotDestination::Markup,
+                ScreenshotDestination::Pin,
+            ]
+        );
+        assert_eq!(
+            ScreenshotDestination::ALL.map(ScreenshotDestination::id),
+            ["none", "markup", "pin"]
+        );
+        assert_eq!(
+            ScreenshotDestination::ALL.map(ScreenshotDestination::name),
+            ["None", "Markup", "Pin"]
+        );
+        assert_eq!(
+            ScreenshotDestination::ALL
+                .map(|destination| serde_json::to_value(destination).unwrap()),
+            ["none", "markup", "pin"]
+        );
+
+        for days in SCREENSHOT_HISTORY_DAYS {
+            let saved: ScreenshotSettings =
+                serde_json::from_str(&format!(r#"{{"history_days":{days}}}"#)).unwrap();
+            assert_eq!(saved.history_days, days);
+        }
+        for stale in [0, 2, 5, 14, 31, 60] {
+            let saved: ScreenshotSettings =
+                serde_json::from_str(&format!(r#"{{"history_days":{stale}}}"#)).unwrap();
+            assert_eq!(saved.history_days, 7, "{stale}");
+        }
+        let missing: ScreenshotSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(missing.history_days, 7);
+
+        let custom = ScreenshotSettings {
+            area_hotkey: Some(HotkeyBinding::screenshot_text_default()),
+            window_hotkey: Some(HotkeyBinding::screenshot_default()),
+            screen_hotkey: None,
+            history_hotkey: Some(HotkeyBinding::screenshot_text_default()),
+            history_enabled: true,
+            history_days: 30,
+            cursor_info: true,
+            hide_desktop_icons: true,
+            toolbar_position: ScreenshotToolbar::Center,
+            stack_corner: ScreenshotCorner::TopLeft,
+            save_file: false,
+            copy_file: false,
+            quick_access: false,
+            confirm_delete: true,
+            destination: ScreenshotDestination::Markup,
+            record_save_file: false,
+            record_quick_access: false,
+            record_copy_file: true,
+            record_open_editor: true,
+            ..ScreenshotSettings::default()
+        };
+        let json = serde_json::to_value(&custom).unwrap();
+        assert_eq!(json["screen_hotkey"], serde_json::Value::Null);
+        assert_eq!(json["toolbar_position"], "center");
+        assert_eq!(json["stack_corner"], "top_left");
+        assert_eq!(json["confirm_delete"], true);
+        assert_eq!(json["destination"], "markup");
+        assert_eq!(
+            serde_json::from_value::<ScreenshotSettings>(json).unwrap(),
+            custom
+        );
+
+        // Files saved before these options load their defaults, and explicit
+        // null shortcuts stay off.
+        let legacy: ScreenshotSettings = serde_json::from_str(
+            r#"{"quality":"low","area_hotkey":null,"window_hotkey":null,"screen_hotkey":null,"history_hotkey":null}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy.quality, RecordingQuality::Low);
+        assert_eq!(legacy.toolbar_position, ScreenshotToolbar::Top);
+        assert_eq!(legacy.stack_corner, ScreenshotCorner::BottomLeft);
+        assert_eq!(legacy.destination, ScreenshotDestination::None);
+        assert!(!legacy.confirm_delete);
+        assert_eq!(legacy.history_days, 7);
+        assert!(legacy.save_file && legacy.copy_file && legacy.quick_access);
+        assert!(legacy.record_save_file && legacy.record_quick_access);
+        assert!(!legacy.record_copy_file && !legacy.record_open_editor);
+        assert!(legacy.area_hotkey.is_none());
+        assert!(legacy.window_hotkey.is_none());
+        assert!(legacy.screen_hotkey.is_none());
+        assert!(legacy.history_hotkey.is_none());
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn new_screenshot_shortcuts_require_a_dev_build_the_lab_and_a_free_chord() {
+        let chord = |code, label: &str| HotkeyBinding {
+            modifiers: HotkeyModifiers {
+                command: Some(ModifierSide::Either),
+                shift: Some(ModifierSide::Either),
+                ..HotkeyModifiers::default()
+            },
+            key: Some(HotkeyKey {
+                code,
+                label: label.into(),
+            }),
+        };
+        let area = chord(29, "0");
+        let window = chord(26, "7");
+        let screen = chord(28, "8");
+        let history = chord(25, "9");
+        let mut settings = AppSettings::default();
+        assert!(settings.active_screenshot_area_hotkey().is_none());
+        assert!(settings.active_screenshot_window_hotkey().is_none());
+        assert!(settings.active_screenshot_screen_hotkey().is_none());
+        assert!(settings.active_screenshot_history_hotkey().is_none());
+
+        settings.labs.screenshots = true;
+        settings.screenshots.area_hotkey = Some(area.clone());
+        settings.screenshots.window_hotkey = Some(window.clone());
+        settings.screenshots.screen_hotkey = Some(screen.clone());
+        settings.screenshots.history_hotkey = Some(history.clone());
+        assert_eq!(settings.active_screenshot_area_hotkey(), Some(&area));
+        assert_eq!(settings.active_screenshot_window_hotkey(), Some(&window));
+        assert_eq!(settings.active_screenshot_screen_hotkey(), Some(&screen));
+        assert_eq!(settings.active_screenshot_history_hotkey(), Some(&history));
+        assert!(!settings.screenshots.history_enabled);
+
+        // The history shortcut opens the overlay even while history is off.
+        assert_eq!(settings.active_screenshot_history_hotkey(), Some(&history));
+        settings.screenshots.history_enabled = true;
+        assert_eq!(settings.active_screenshot_history_hotkey(), Some(&history));
+
+        // A chord already held by another active shortcut waits until free.
+        settings.screenshots.area_hotkey = Some(settings.dictation_hotkey.clone());
+        assert!(settings.active_screenshot_area_hotkey().is_none());
+        settings.screenshots.area_hotkey = Some(area.clone());
+        settings.screenshots.window_hotkey = Some(settings.dictation_hotkey.clone());
+        assert!(settings.active_screenshot_window_hotkey().is_none());
+        assert!(settings.hotkey_in_use(HotkeySlot::Dictation, &settings.dictation_hotkey));
+
+        // With the Lab off, saved bindings wait.
+        settings.labs.screenshots = false;
+        assert!(settings.active_screenshot_area_hotkey().is_none());
+        assert!(settings.active_screenshot_screen_hotkey().is_none());
+        assert!(settings.active_screenshot_history_hotkey().is_none());
+
+        // Stable builds keep saved bindings but never run them.
+        settings.labs.screenshots = true;
+        {
+            let _stable = crate::dev_build::pretend_stable();
+            assert!(settings.active_screenshot_area_hotkey().is_none());
+            assert!(settings.active_screenshot_window_hotkey().is_none());
+            assert!(settings.active_screenshot_screen_hotkey().is_none());
+            assert!(settings.active_screenshot_history_hotkey().is_none());
+            assert!(!settings.hotkey_in_use(HotkeySlot::Dictation, &settings.dictation_hotkey));
+        }
+        assert_eq!(settings.active_screenshot_area_hotkey(), Some(&area));
+        assert_eq!(settings.active_screenshot_screen_hotkey(), Some(&screen));
+    }
+
+    #[test]
+    #[cfg(hex_capture)]
+    fn screen_recording_is_independent_of_annotate_and_screenshots() {
+        let mut settings = AppSettings::default();
+        let record = HotkeyBinding::screenshot_record_default();
+        assert!(!settings.labs.screen_recording);
+        assert!(!settings.screen_recording_on());
+        assert!(!settings.screenshot_recording_available());
+        assert!(settings.active_screenshot_record_hotkey().is_none());
+        if cfg!(target_os = "macos") {
+            assert_eq!(settings.screenshots.record_hotkey, Some(record.clone()));
+        } else {
+            assert_eq!(settings.screenshots.record_hotkey, None);
+        }
+
+        settings.labs.screenshots = false;
+        settings.capture.enabled = false;
+        settings.labs.screen_recording = true;
+        assert!(settings.screen_recording_on());
+        assert!(settings.screenshot_recording_available());
+        if cfg!(target_os = "macos") {
+            assert_eq!(
+                settings.active_screenshot_record_hotkey(),
+                settings.screenshots.record_hotkey.as_ref()
+            );
+        } else {
+            assert!(settings.active_screenshot_record_hotkey().is_none());
+            settings.screenshots.record_hotkey = Some(record.clone());
+            assert_eq!(settings.active_screenshot_record_hotkey(), Some(&record));
+        }
+        assert!(settings.active_screenshot_annotate_hotkey().is_none());
+        assert!(settings.active_screenshot_hotkey().is_none());
+
+        settings.screenshots.record_hotkey = None;
+        assert!(settings.active_screenshot_record_hotkey().is_none());
+        settings.screenshots.record_hotkey = Some(record);
+        settings.labs.screen_recording = false;
+        settings.labs.screenshots = true;
+        settings.capture.enabled = true;
+        assert!(!settings.screen_recording_on());
+        assert!(settings.active_screenshot_record_hotkey().is_none());
+    }
+
+    #[test]
+    #[cfg(not(target_os = "macos"))]
+    fn non_mac_record_shortcut_defaults_unbound_and_configured_choice_runs() {
+        let defaults = ScreenshotSettings::default();
+        assert_eq!(defaults.record_hotkey, None);
+        let missing: ScreenshotSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(missing.record_hotkey, None);
+
+        let configured = HotkeyBinding {
+            modifiers: HotkeyModifiers {
+                control: Some(ModifierSide::Either),
+                shift: Some(ModifierSide::Either),
+                ..HotkeyModifiers::default()
+            },
+            key: Some(HotkeyKey::named("r")),
+        };
+        let binding = serde_json::to_value(&configured).unwrap();
+        let saved: ScreenshotSettings = serde_json::from_value(serde_json::json!({
+            "record_hotkey": binding,
+        }))
+        .unwrap();
+        assert_eq!(saved.record_hotkey, Some(configured.clone()));
+
+        let mut settings = AppSettings::default();
+        settings.screenshots.record_hotkey = Some(configured.clone());
+        settings.labs.screenshots = false;
+        settings.labs.screen_recording = true;
+        assert!(settings.screen_recording_on());
+        assert_eq!(
+            settings.active_screenshot_record_hotkey(),
+            Some(&configured)
+        );
+    }
+
+    #[test]
+    fn unsupported_recording_options_restore_defaults_without_touching_saved_values() {
+        let saved = ScreenshotSettings {
+            scale_to_1x: true,
+            max_resolution: MaxResolution::P1080,
+            frame_rate: 30,
+            quality: RecordingQuality::Low,
+            record_codec: RecordingCodec::Hevc,
+            record_system_audio: true,
+            record_kind: RecordKind::Window,
+            export_size: ExportSize::P720,
+            export_folder: Some(std::env::temp_dir().join("export")),
+            record_open_editor: true,
+            record_microphone: "USB Mic".into(),
+            record_save_file: false,
+            record_quick_access: true,
+            record_copy_file: true,
+            ..ScreenshotSettings::default()
+        };
+        let effective = saved.restore_unsupported_recording_defaults();
+        if cfg!(target_os = "macos") {
+            assert_eq!(effective, saved);
+        } else {
+            assert!(!effective.scale_to_1x);
+            assert_eq!(effective.max_resolution, MaxResolution::Original);
+            assert_eq!(effective.frame_rate, 60);
+            assert_eq!(effective.quality, RecordingQuality::High);
+            assert_eq!(effective.record_codec, RecordingCodec::H264);
+            assert!(!effective.record_system_audio);
+            assert_eq!(effective.record_kind, RecordKind::Area);
+            assert_eq!(effective.export_size, ExportSize::Original);
+            assert_eq!(effective.export_folder, None);
+            assert!(!effective.record_open_editor);
+            assert_eq!(effective.record_microphone, RECORD_MICROPHONE_DEFAULT);
+            assert!(!effective.record_save_file);
+            assert!(effective.record_copy_file);
+            assert!(!effective.record_quick_access);
+        }
+        let silent = ScreenshotSettings {
+            record_microphone: RECORD_MICROPHONE_NONE.into(),
+            ..ScreenshotSettings::default()
+        };
+        assert_eq!(
+            silent
+                .restore_unsupported_recording_defaults()
+                .record_microphone,
+            RECORD_MICROPHONE_NONE
+        );
+    }
+
+    #[test]
+    fn effective_screenshot_settings_preserves_portable_save_off_and_clears_quick_access() {
+        let saved = ScreenshotSettings {
+            area_hotkey: Some(HotkeyBinding::screenshot_default()),
+            confirm_delete: true,
+            record_save_file: false,
+            record_quick_access: true,
+            record_copy_file: true,
+            ..ScreenshotSettings::default()
+        };
+        let stable = effective_screenshot_settings(saved.clone(), false);
+        let dev = effective_screenshot_settings(saved, true);
+        assert!(stable.area_hotkey.is_none());
+        assert!(dev.area_hotkey.is_some());
+        assert!(!stable.confirm_delete);
+        assert!(dev.confirm_delete);
+        if cfg!(target_os = "macos") {
+            assert!(stable.record_save_file);
+            assert!(stable.record_quick_access);
+            assert!(!stable.record_copy_file);
+            assert!(!dev.record_save_file);
+            assert!(dev.record_quick_access);
+            assert!(dev.record_copy_file);
+        } else {
+            assert!(
+                !stable.record_save_file,
+                "an imported Save off preference never becomes Save on"
+            );
+            assert!(!stable.record_quick_access);
+            assert!(!stable.record_copy_file);
+            assert!(!dev.record_save_file);
+            assert!(!dev.record_quick_access);
+            assert!(dev.record_copy_file);
+        }
+    }
+
+    #[test]
+    #[cfg(all(not(target_os = "macos"), hex_capture))]
+    fn non_mac_recording_shortcut_waits_until_save_is_turned_on() {
+        let configured = HotkeyBinding {
+            modifiers: HotkeyModifiers {
+                control: Some(ModifierSide::Either),
+                shift: Some(ModifierSide::Either),
+                ..HotkeyModifiers::default()
+            },
+            key: Some(HotkeyKey::named("r")),
+        };
+        let mut settings = AppSettings::default();
+        settings.labs.screenshots = false;
+        settings.labs.screen_recording = true;
+        settings.capture.enabled = false;
+        settings.screenshots.record_hotkey = Some(configured.clone());
+        settings.screenshots.record_save_file = false;
+        assert!(settings.screen_recording_on(), "the Lab stays visible");
+        assert!(
+            settings.screenshot_recording_available(),
+            "the Lab stays available for the window to offer the fix"
+        );
+        assert!(settings.active_screenshot_record_hotkey().is_none());
+        settings.screenshots.record_copy_file = true;
+        assert!(
+            settings.active_screenshot_record_hotkey().is_none(),
+            "Copy file does not make a save-off shortcut runnable"
+        );
+        settings.screenshots.record_save_file = true;
+        assert_eq!(
+            settings.active_screenshot_record_hotkey(),
+            Some(&configured)
+        );
+    }
+
+    #[test]
+    #[cfg(hex_capture)]
+    fn screen_recording_lab_inherits_legacy_recording_activation_once_on_macos_only() {
+        let custom = HotkeyBinding {
+            modifiers: HotkeyModifiers {
+                command: Some(ModifierSide::Either),
+                shift: Some(ModifierSide::Either),
+                ..HotkeyModifiers::default()
+            },
+            key: Some(HotkeyKey {
+                code: 25,
+                label: "9".into(),
+            }),
+        };
+        let legacy = |screenshots: bool, capture: bool, record: Option<HotkeyBinding>| {
+            let mut settings = AppSettings::default();
+            settings
+                .migrations
+                .retain(|id| id != SCREEN_RECORDING_LAB_MIGRATION);
+            settings.labs.screenshots = screenshots;
+            settings.capture.enabled = capture;
+            settings.labs.screen_recording = false;
+            settings.screenshots.record_hotkey = record;
+            settings.migrate_screenshot_defaults();
+            settings
+        };
+
+        let active = legacy(true, true, Some(custom.clone()));
+        let no_annotate = legacy(true, false, None);
+        let no_screenshots = legacy(false, true, None);
+        let explicit_null = legacy(true, true, None);
+        if cfg!(target_os = "macos") {
+            assert!(active.labs.screen_recording);
+            assert_eq!(active.screenshots.record_hotkey, Some(custom));
+            assert!(
+                active
+                    .migrations
+                    .iter()
+                    .any(|id| id == SCREEN_RECORDING_LAB_MIGRATION)
+            );
+            let mut opted_out = active;
+            opted_out.labs.screen_recording = false;
+            opted_out.migrate_screenshot_defaults();
+            assert!(
+                !opted_out.labs.screen_recording,
+                "a later opt-out sticks once the migration ran"
+            );
+
+            assert!(!no_annotate.labs.screen_recording);
+            assert!(no_annotate.screenshots.record_hotkey.is_none());
+            assert!(
+                no_annotate
+                    .migrations
+                    .iter()
+                    .any(|id| id == SCREEN_RECORDING_LAB_MIGRATION)
+            );
+            assert!(!no_screenshots.labs.screen_recording);
+            assert!(explicit_null.labs.screen_recording);
+            assert!(explicit_null.screenshots.record_hotkey.is_none());
+        } else {
+            assert!(!active.labs.screen_recording);
+            assert_eq!(active.screenshots.record_hotkey, Some(custom));
+            assert!(
+                !active
+                    .migrations
+                    .iter()
+                    .any(|id| id == SCREEN_RECORDING_LAB_MIGRATION),
+                "other OSes never run macOS's legacy recording migration"
+            );
+            assert!(!no_annotate.labs.screen_recording);
+            assert!(!no_screenshots.labs.screen_recording);
+            assert!(!explicit_null.labs.screen_recording);
+        }
+
+        let defaults = AppSettings::default();
+        assert!(!defaults.labs.screen_recording);
+        assert!(
+            defaults
+                .migrations
+                .iter()
+                .any(|id| id == SCREEN_RECORDING_LAB_MIGRATION)
+        );
     }
 }

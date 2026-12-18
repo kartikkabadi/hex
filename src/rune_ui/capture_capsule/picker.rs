@@ -19,6 +19,13 @@ mod badge_layout;
 pub(crate) mod bar_place;
 mod canvas;
 #[cfg(all(test, target_os = "macos"))]
+mod controls_tests;
+mod frozen;
+#[cfg(all(test, target_os = "macos"))]
+mod frozen_tests;
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) use frozen_tests::exercise_picker;
+#[cfg(all(test, target_os = "macos"))]
 mod perf_tests;
 mod presentation;
 pub(crate) mod unified;
@@ -29,6 +36,8 @@ mod unified_options;
 mod unified_options_tests;
 #[cfg(all(test, target_os = "macos"))]
 mod unified_tests;
+#[cfg(all(test, target_os = "macos"))]
+mod unified_timer_tests;
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -41,6 +50,7 @@ pub(super) use self::canvas::desk;
 pub(super) use self::canvas::dim;
 pub(crate) use self::canvas::view;
 pub(super) use self::canvas::{DimStyle, badge_pill};
+pub(crate) use self::frozen::FrozenDisplay;
 use super::flow::{Action, Mode};
 use crate::capture_host::CaptureTarget;
 
@@ -273,6 +283,9 @@ pub(crate) struct Aim {
     pub(crate) mode: Mode,
     /// The display, in global points.
     pub(crate) display: [f32; 4],
+    /// The display's id, so a frame frozen at open matches only its own
+    /// display.
+    pub(crate) display_id: Option<u32>,
     /// Front to back, in global points; `None` while they load.
     pub(crate) windows: Option<Vec<Window>>,
     /// The pointer and a drag's start, in the display's points.
@@ -360,7 +373,7 @@ impl Scene {
         screen_label: &str,
         look: unified::Look,
     ) -> Self {
-        Self::labelled_with(aim, rest, screen_label, look, &mut Default::default())
+        Self::labelled_with(aim, rest, screen_label, look, None, &mut Default::default())
     }
 
     fn labelled_with(
@@ -368,6 +381,7 @@ impl Scene {
         rest: [f32; 2],
         screen_label: &str,
         look: unified::Look,
+        cursor: Option<unified::Purpose>,
         layout: &mut badge_layout::BadgeLayout,
     ) -> Self {
         use std::borrow::Cow;
@@ -389,6 +403,17 @@ impl Scene {
             },
             Mode::Screen | Mode::Iphone => screen(),
         };
+        if let Some((purpose, pointer)) = cursor.zip(aim.pointer)
+            && (kind != Kind::Area || purpose == unified::Purpose::Text)
+        {
+            return Self {
+                on: true,
+                size,
+                kind,
+                target,
+                badge: Some(layout.cursor(purpose, pointer, size)),
+            };
+        }
         let label = match kind {
             Kind::None => None,
             Kind::Window => aim.hovered().map(|w| Cow::Borrowed(w.label.as_str())),
@@ -476,6 +501,15 @@ impl Lifecycle {
     }
 }
 
+/// The display actually under the picker. Keep its identity even if the
+/// desktop is rearranged between the click and the export worker.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PickerDisplay {
+    pub(crate) id: u32,
+    pub(crate) bounds: [f32; 4],
+    pub(crate) target: CaptureTarget,
+}
+
 /// Shared snapshot published from the UI thread for the session tap / controller.
 #[derive(Default)]
 pub(super) struct PickerShared {
@@ -484,7 +518,7 @@ pub(super) struct PickerShared {
     /// Window under the pointer for Shift-to-Annotate when unified is active.
     pub(super) annotate: unified::AnnotateAim,
     /// Active picker display target (`CaptureTarget::Display { at }`) for Return.
-    pub(super) display: Option<CaptureTarget>,
+    pub(super) display: Option<PickerDisplay>,
 }
 
 /// The picker overlay's state.
@@ -492,6 +526,8 @@ pub(crate) struct PickerState {
     /// What the capsule picks; `None` closes the picker.
     want: Option<Mode>,
     aim: Option<Aim>,
+    /// The opening frames, shared with export for this picker session.
+    frozen: Vec<FrozenDisplay>,
     scene: Scene,
     /// Where an empty target closes onto, and grows from.
     rest: [f32; 2],
@@ -517,6 +553,8 @@ pub(crate) struct PickerState {
     pub(super) shared: Arc<Mutex<PickerShared>>,
     act: Option<super::Act>,
     overlay: Option<OverlayHandle<PickerState>>,
+    #[cfg(all(test, target_os = "macos"))]
+    fixture: Option<Box<dyn presentation::Surface + Send + Sync>>,
     /// Draws a plain desktop with its windows under the picker (stills and
     /// clips).
     backdrop: bool,
@@ -533,6 +571,7 @@ impl PickerState {
         Self {
             want: None,
             aim: None,
+            frozen: Vec::new(),
             scene: Scene::default(),
             rest: [720.0, 450.0],
             camera: Live::new([0.0, 0.0]),
@@ -548,6 +587,8 @@ impl PickerState {
             shared: Arc::default(),
             act: None,
             overlay: None,
+            #[cfg(all(test, target_os = "macos"))]
+            fixture: None,
             backdrop: false,
             screen_label: FULL_SCREEN,
             unified: None,
@@ -599,6 +640,28 @@ impl PickerState {
         self.aim.as_ref()
     }
 
+    /// The frozen display to draw behind the picker now: a still shot of an
+    /// area or the whole screen, on the display that froze.
+    pub(super) fn frozen_display(&self) -> Option<&frozen::FrozenDisplay> {
+        let aim = self.aim.as_ref()?;
+        let (purpose, armed) = self
+            .unified
+            .as_ref()
+            .map_or((unified::Purpose::Shot, false), |bar| {
+                (bar.shown_purpose(), bar.timer_armed)
+            });
+        // Window mode falls back to a full-display shot over the desktop.
+        let mode = if aim.mode == Mode::Window && aim.hovered().is_none() {
+            Mode::Screen
+        } else {
+            aim.mode
+        };
+        self.frozen.iter().find(|frame| {
+            frozen::shown(mode, purpose, armed, aim.display_id, frame.display_id)
+                && frame.matches(aim.display)
+        })
+    }
+
     /// Moves the scene to the aim. True when it changed.
     fn restage(&mut self) -> bool {
         let Some(aim) = &self.aim else {
@@ -607,12 +670,16 @@ impl PickerState {
         {
             let mut shared = self.shared.lock().unwrap_or_else(|e| e.into_inner());
             shared.shortcut = aim.shortcut();
-            shared.display = Some(in_engine_units(
-                CaptureTarget::Display {
-                    at: aim.global([aim.display[2] * 0.5, aim.display[3] * 0.5]),
-                },
-                aim.scale,
-            ));
+            shared.display = aim.display_id.map(|id| PickerDisplay {
+                id,
+                bounds: aim.display,
+                target: in_engine_units(
+                    CaptureTarget::Display {
+                        at: aim.global([aim.display[2] * 0.5, aim.display[3] * 0.5]),
+                    },
+                    aim.scale,
+                ),
+            });
             if self.unified.as_ref().is_some_and(|b| !b.over) && aim.windows.is_some() {
                 shared.annotate = match aim.hovered() {
                     Some(w) => unified::AnnotateAim::Window(w.id),
@@ -621,11 +688,13 @@ impl PickerState {
             }
         }
         let look = self.look();
+        let cursor = self.unified.as_ref().and_then(unified::Bar::cursor_purpose);
         let mut scene = Scene::labelled_with(
             aim,
             self.rest,
             self.screen_label,
             look,
+            cursor,
             &mut self.badge_layout,
         );
         if scene.kind == Kind::None && self.scene.kind != Kind::None {
@@ -636,6 +705,7 @@ impl PickerState {
                 self.rest,
                 self.screen_label,
                 look,
+                cursor,
                 &mut self.badge_layout,
             );
         }
@@ -746,18 +816,30 @@ impl PickerState {
             at: self.now,
             hold: 2,
         };
-        if let Some(overlay) = &self.overlay {
-            overlay.set_input(OverlayInput::None);
+        if let Some(surface) = self.surface() {
+            surface.input(OverlayInput::None);
         }
+    }
+
+    fn surface(&self) -> Option<&dyn presentation::Surface> {
+        #[cfg(all(test, target_os = "macos"))]
+        if let Some(fixture) = &self.fixture {
+            return Some(&**fixture);
+        }
+        self.overlay
+            .as_ref()
+            .map(|overlay| overlay as &dyn presentation::Surface)
     }
 
     /// Opens on the display under the pointer, or moves there: the hidden
     /// pose lands on it now and fades in next poll. True when it moved, so
     /// the poll commits that pose.
     fn place(&mut self, mode: Mode, tx: &mut Tx) -> bool {
-        pointer_display().is_some_and(|(id, space, display, pointer)| {
-            self.place_on_display(Some(id), &space, mode, display, pointer, tx)
-        })
+        self.surface()
+            .and_then(|s| s.pointer())
+            .is_some_and(|(id, space, display, pointer)| {
+                self.place_on_display(Some(id), &space, mode, display, pointer, tx)
+            })
     }
 
     /// [`Self::place`] on `display`, a global frame, with the pointer at
@@ -784,10 +866,9 @@ impl PickerState {
         pointer: [f32; 2],
         tx: &mut Tx,
     ) -> bool {
-        let fresh = self
-            .aim
-            .as_ref()
-            .is_none_or(|aim| aim.display != display || aim.scale != space.scale);
+        let fresh = self.aim.as_ref().is_none_or(|aim| {
+            aim.display_id != display_id || aim.display != display || aim.scale != space.scale
+        });
         if !fresh {
             return false;
         }
@@ -803,6 +884,7 @@ impl PickerState {
         self.aim = Some(Aim {
             mode,
             display,
+            display_id,
             windows,
             pointer: Some(pointer),
             drag: None,
@@ -814,18 +896,8 @@ impl PickerState {
         {
             self.load_windows();
         }
-        if let Some(overlay) = &self.overlay {
-            // On the display itself, from its top-left, so the overlay takes
-            // that display's scale.
-            let [ox, oy] = space.origin.map(|v| (v / space.scale) as f32);
-            overlay.set_display(space.target.clone());
-            overlay.set_placement(Some(placement([
-                display[0] - ox,
-                display[1] - oy,
-                display[2],
-                display[3],
-            ])));
-            overlay.resize((display[2], display[3]));
+        if let Some(surface) = self.surface() {
+            surface.place(space, display);
         }
         // On another display it starts over: hidden there now, fading in
         // next poll.
@@ -890,18 +962,24 @@ impl PickerState {
             .as_ref()
             .map(|aim| aim.mode)
             .filter(|_| self.lifecycle.keeps_mode());
+        // A classic open can be cancelled before the first placement poll,
+        // when both want and have are already None.
+        if want.is_none() {
+            self.frozen.clear();
+        }
         if want == have {
             return false;
         }
         self.set_unified_drag(false);
         match want {
             Some(Mode::Iphone) | None => {
-                if let Some(overlay) = &self.overlay {
-                    overlay.set_input(OverlayInput::None);
+                if let Some(surface) = self.surface() {
+                    surface.input(OverlayInput::None);
                 }
                 self.clear_shared();
                 self.reset_unified_over();
                 self.bar_act(unified::BarAction::Dock(None));
+                self.bar_place.forget_claim();
                 // Keep `self.bar_place` intact during `Closing` so the bar fades
                 // out in place instead of springing up into the menu bar / notch;
                 // `poll` resets `bar_place` once the overlay hides.
@@ -919,22 +997,28 @@ impl PickerState {
                 if let Some(aim) = &mut self.aim {
                     aim.drag = None;
                 }
-                self.aim = self.aim.take().filter(|_| self.overlay.is_none());
+                if self.surface().is_some() {
+                    self.aim = None;
+                }
                 true
             }
             Some(mode) => {
-                if let Some(overlay) = &self.overlay {
-                    overlay.set_input(OverlayInput::All);
-                }
                 let needs_open = have.is_none()
                     || matches!(
                         self.lifecycle,
                         Lifecycle::PickedFade { .. } | Lifecycle::PickedHidden { .. }
                     );
-                if needs_open && self.overlay.is_some() {
+                if needs_open && self.surface().is_some() {
                     self.aim = None;
-                    self.place(mode, tx);
+                    if self.place(mode, tx)
+                        && let Some(surface) = self.surface()
+                    {
+                        surface.input(OverlayInput::All);
+                    }
                     return true;
+                }
+                if let Some(surface) = self.surface() {
+                    surface.input(OverlayInput::All);
                 }
                 let was = self.aim.as_ref().map(|aim| aim.mode);
                 if (mode == Mode::Window && was != Some(Mode::Window))
@@ -1047,8 +1131,8 @@ pub(crate) fn poll(s: &mut PickerState, now: f64, tx: &mut Tx) -> bool {
             if s.aim.is_some() && now - at >= RETRY_AFTER_S {
                 s.lifecycle = Lifecycle::Open;
                 s.scene.on = true;
-                if let Some(overlay) = &s.overlay {
-                    overlay.set_input(OverlayInput::All);
+                if let Some(surface) = s.surface() {
+                    surface.input(OverlayInput::All);
                 }
                 changed = true;
             } else {
@@ -1058,7 +1142,7 @@ pub(crate) fn poll(s: &mut PickerState, now: f64, tx: &mut Tx) -> bool {
         _ => {}
     }
     // It follows the pointer to another display, between drags.
-    if s.overlay.is_some()
+    if s.surface().is_some()
         && s.lifecycle == Lifecycle::Open
         && !s.unified_menu_open()
         && let Some(aim) = &s.aim
@@ -1102,15 +1186,10 @@ pub(crate) fn poll(s: &mut PickerState, now: f64, tx: &mut Tx) -> bool {
         if !shown {
             s.bar_place = bar_place::BarPlace::default();
         }
-        if let Some(overlay) = &s.overlay {
-            if shown {
-                presentation::observe(overlay);
-                overlay.show();
-            } else {
-                overlay.hide();
-                if s.want.is_none() || s.want == Some(Mode::Iphone) {
-                    s.aim = None;
-                }
+        if let Some(surface) = s.surface() {
+            surface.visible(shown);
+            if !shown && (s.want.is_none() || s.want == Some(Mode::Iphone)) {
+                s.aim = None;
             }
         }
     }
@@ -1133,9 +1212,38 @@ pub(super) fn placement(display: [f32; 4]) -> rune::OverlayPlacement {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum PickerKind {
+    Annotate,
+    #[cfg(target_os = "macos")]
+    Screenshot,
+}
+
+impl PickerKind {
+    fn policy(self) -> (rune::OverlayOptions, Option<isize>) {
+        let options = rune::OverlayOptions {
+            placement: Some(rune::OverlayPlacement::FullScreen),
+            display: DISPLAY,
+            level: rune::OverlayLevel::AboveStatus,
+            input: OverlayInput::All,
+            keys: rune::KeyPolicy::None,
+            ..Default::default()
+        };
+        let level = match self {
+            // Stay below the capsule so its chips still take clicks.
+            Self::Annotate => None,
+            // Above native popup menus (101) and help windows (200).
+            #[cfg(target_os = "macos")]
+            Self::Screenshot => Some(201),
+        };
+        (options, level)
+    }
+}
+
 /// Which picker an overlay is: its window's name, whether recordings see
 /// it, whether it's made at launch, and who learns its window number.
 pub(crate) struct PickerRole {
+    pub(crate) kind: PickerKind,
     pub(crate) name: &'static str,
     /// The whole display's badge.
     pub(crate) screen_label: &'static str,
@@ -1166,6 +1274,7 @@ impl PickerOverlay {
             app,
             act,
             PickerRole {
+                kind: PickerKind::Annotate,
                 name: "Hex capture picker",
                 screen_label: crate::desktop::i18n::tr("Full screen · Click to record"),
                 exclude_from_capture: !crate::capture_host::own_windows_recorded(),
@@ -1187,21 +1296,19 @@ impl PickerOverlay {
         act: impl Fn(Action) + Send + Sync + 'static,
         role: PickerRole,
     ) -> Self {
-        use rune::{OverlayLevel, OverlayOptions, OverlayPlacement, OverlaySpec};
+        use rune::OverlaySpec;
         let created = role.created;
         #[cfg(target_os = "windows")]
         let name = role.name;
-        let spec = OverlaySpec::new(role.name, (1440.0, 900.0), view)
-            .options(OverlayOptions {
-                placement: Some(OverlayPlacement::FullScreen),
-                display: DISPLAY,
-                // Under the capsule, so its chips still take clicks.
-                level: OverlayLevel::AboveStatus,
-                exclude_from_capture: role.exclude_from_capture,
-                input: OverlayInput::All,
-                prewarm: role.prewarm,
-                ..Default::default()
-            })
+        let (mut options, level) = role.kind.policy();
+        options.exclude_from_capture = role.exclude_from_capture;
+        options.prewarm = role.prewarm;
+        let spec = OverlaySpec::new(role.name, (1440.0, 900.0), view).options(options);
+        let spec = match level {
+            Some(level) => spec.macos_level(level),
+            None => spec,
+        };
+        let spec = spec
             .release_gpu_when_hidden()
             .poll(poll)
             .on_created(move |c| {
@@ -1309,6 +1416,7 @@ pub(crate) mod tests {
         Aim {
             mode,
             display: [0.0, 0.0, 960.0, 600.0],
+            display_id: Some(1),
             windows: Some(windows()),
             pointer: Some(pointer),
             drag: None,

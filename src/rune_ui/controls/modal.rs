@@ -36,7 +36,8 @@ pub(in crate::rune_ui) fn modal_panel_under(
         .key(key)
         .role("dialog")
         .label(title)
-        .w(width.px())
+        .w_full()
+        .max_w(width.px())
         .pt(MODAL.top)
         .px(METRICS.gutter - METRICS.row_px)
         .pb(MODAL.bottom)
@@ -52,6 +53,7 @@ pub(in crate::rune_ui) fn modal_panel_under(
             row()
                 .key("footer")
                 .mx(METRICS.row_px)
+                .flex_wrap()
                 .justify_end()
                 .center_y()
                 .gap(8.0)
@@ -120,6 +122,10 @@ pub(in crate::rune_ui) fn modal_sheet_at(
     for shadow in &p.k.elevation.overlay {
         panel = panel.box_shadow(*shadow);
     }
+    let panel = panel.shrink().min_h(0.0).modal(true, close);
+    // Rune falls back to window isolation when the inspector is closed.
+    #[cfg(hex_live_knobs)]
+    let panel = panel.modal_scope("knobs-content");
     let layer = |key: String| {
         col()
             .key(key)
@@ -135,13 +141,17 @@ pub(in crate::rune_ui) fn modal_sheet_at(
             .transition(modal_scrim_transition(p)),
         match top {
             Some(top) => layer(format!("{prefix}-layer"))
+                .px(MODAL.margin)
                 .pt(top)
                 .pb(MODAL.margin)
                 .items_center(),
-            None => layer(format!("{prefix}-layer")).py(MODAL.margin).center(),
+            None => layer(format!("{prefix}-layer"))
+                .px(MODAL.margin)
+                .py(MODAL.margin)
+                .center(),
         }
         .transition(modal_transition(p))
-        .child(panel.shrink().min_h(0.0).modal(true, close)),
+        .child(panel),
     ]
 }
 

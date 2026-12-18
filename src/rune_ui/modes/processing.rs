@@ -19,7 +19,7 @@ pub(super) fn processing(
     let codex = crate::labs::codex();
     let label = tr(rewrite_title());
     let can_toggle = enabled || codex || ui.models.available();
-    let toggle = Switch::new(enabled)
+    let toggle = super::super::controls::switch(enabled)
         .disabled(!can_toggle)
         .on_toggle(|ui: &mut Ui| {
             let Some(current) = mode(&ui.settings, ui.modes.selected) else {

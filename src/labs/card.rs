@@ -65,6 +65,7 @@ impl Feature {
             Self::GnomeAnnotate => "Annotate on GNOME",
             Self::AnnotatePointerScreen => "Record the screen under the pointer",
             Self::Screenshots => "Screenshots",
+            Self::ScreenRecording => "Screen recording",
             Self::AnnotateReplay => "Annotate last 15 seconds",
             Self::CapsLockDictation => "Caps Lock dictation",
             Self::OpenCodeInWsl => "OpenCode in WSL",
@@ -136,10 +137,11 @@ impl Feature {
             Self::ShortcutPicksMode => "Each shortcut picks a mode",
             Self::HistoryActions => "History actions",
             Self::OnlyMyLanguages => "Only my languages",
-            Self::SettingsRows => "New settings layout",
-            Self::SidebarSearch => "Inline settings search in sidebar",
+            Self::NewSettingsWindow => "New settings window",
             Self::ToggleStopImmediately => "Stop immediately in Toggle mode",
             Self::MeetingExcludeDictation => "Leave dictation out of meetings",
+            Self::Translate => "Translate",
+            Self::WindowsProxySignIn => "Sign in to proxies with Windows",
         }
     }
 
@@ -432,6 +434,9 @@ impl Feature {
             Self::MiddleMouseDictation => {
                 "Hold the middle mouse button for half a second to start dictating hands-free, and again to finish. Escape cancels"
             }
+            Self::ScreenRecording => {
+                "Record an area, a window or an entire screen with optional audio"
+            }
             Self::ScreenshotAutoClose => {
                 "Close each screenshot card in the corner by itself after five seconds, unless your pointer is on it"
             }
@@ -521,17 +526,18 @@ impl Feature {
             Self::OnlyMyLanguages => {
                 "On Auto, transcribe only in the languages you choose, so a short clip never comes out in a language you don't speak"
             }
-            Self::SettingsRows => {
+            Self::NewSettingsWindow => {
                 "Flat groups, plainer names and one-click controls in every settings view"
-            }
-            Self::SidebarSearch => {
-                "Type in the sidebar to search every setting. Results replace the sidebar until you clear them"
             }
             Self::ToggleStopImmediately => {
                 "Stop listening when you press the shortcut again. Text can appear sooner, but pressing too early can cut off your last word."
             }
             Self::MeetingExcludeDictation => {
                 "While a meeting records, Hex leaves your microphone out of it while you dictate. The call's audio keeps recording."
+            }
+            Self::Translate => "Translate your speech into another language.",
+            Self::WindowsProxySignIn => {
+                "When your network's proxy asks for a sign-in, Hex signs in with your Windows account so model downloads get through."
             }
         }
     }

@@ -55,8 +55,8 @@ use crate::dictation::processor::Source;
 use crate::dictation::{Finish, POST_RELEASE_TAIL};
 use crate::parakeet::TranscriptionTarget;
 use crate::paste::{
-    ClipboardSnapshot, capture_clipboard, pacing::LOCAL_GAP, restore_clipboard, with_smart_spacing,
-    write_clipboard_text,
+    ClipboardSnapshot, TextEntry, capture_clipboard, pacing::LOCAL_GAP, restore_clipboard,
+    with_smart_spacing, write_clipboard_text,
 };
 use crate::suppression::{DictationHotkey, HotkeyAction, InputEvent, PendingInputEvents};
 use crate::transcription::WarmTranscriber;
@@ -300,7 +300,7 @@ pub fn run(config: Config) -> Result<()> {
     // Dedicated private pasteboard (real pboard IPC, 100% isolated from generalPasteboard).
     let private_pb = NSPasteboard::pasteboardWithUniqueName();
     let pb_name = private_pb.name().to_string();
-    write_clipboard_text(&private_pb, "prior clipboard sentinel", false)?;
+    write_clipboard_text(&private_pb, "prior clipboard sentinel", TextEntry::Kept)?;
 
     let pending_restore: Arc<Mutex<Option<ClipboardSnapshot>>> = Arc::new(Mutex::new(None));
     let (obs_tx, obs_rx) = mpsc::channel::<MainObservation>();
@@ -687,7 +687,7 @@ pub fn run(config: Config) -> Result<()> {
                     capture_clipboard(&worker_pb)?
                 };
                 *worker_restore.lock().unwrap_or_else(|e| e.into_inner()) = Some(prev_snap);
-                write_clipboard_text(&worker_pb, &final_text, true)?;
+                write_clipboard_text(&worker_pb, &final_text, TextEntry::Paste)?;
                 let t_clipboard_done = Instant::now();
 
                 // Real Hex LOCAL_GAP Cmd+V sequence via AppKit NSEvent:

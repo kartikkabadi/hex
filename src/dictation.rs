@@ -396,15 +396,23 @@ impl DictationClip {
         !released.is_empty() && released.iter().all(|&sample| sample == 0.0)
     }
 
+    /// Whether the clip's live stream showed words while recording.
+    fn live_text_heard_words(&self) -> bool {
+        self.stream
+            .as_ref()
+            .is_some_and(|stream| stream.heard_words())
+    }
+
     /// Whether the capture holds no speech worth transcribing: its loudest
     /// window stays below the fixed threshold with no sustained run over the
     /// clip's own noise floor, or, once the speech detector is installed, the
     /// detector finds no speech in it (a key click, the start tone, a noisy
     /// room, or a microphone turned down too far). A quiet clip that only
     /// passed the relative path also needs the detector to confirm speech;
-    /// without one, it is discarded as before. Such a capture is discarded
-    /// quietly, with no tone or note; the log has the measured level, noise
-    /// floor, relative threshold, and run length.
+    /// without one, it is discarded as before. A detector's "no speech" is
+    /// overruled when the live stream already showed words (#4084). Such a
+    /// capture is discarded quietly, with no tone or note; the log has the
+    /// measured level, noise floor, relative threshold, and run length.
     pub fn is_near_silent(&self) -> bool {
         // A loud enough window plus confirmed speech proves both gates pass.
         let released = self.released();
@@ -454,6 +462,20 @@ impl DictationClip {
         let released = self.samples.len().saturating_sub(self.tail_samples);
         let started = std::time::Instant::now();
         match crate::transcription::speech_detector::contains_speech(&self.samples[..released]) {
+            // The detector can miss a whisper the live stream already heard
+            // as words (#4084). The model's own words over audio that passed
+            // the level gate outweigh its verdict; an empty final transcript
+            // still ends as one.
+            Some(false) if self.live_text_heard_words() => {
+                tracing::info!(
+                    level_dbfs,
+                    speech_threshold = crate::transcription::speech_detector::THRESHOLD,
+                    audio_ms = self.duration_ms(),
+                    vad_ms = started.elapsed().as_millis() as u64,
+                    "kept dictation the speech detector heard no speech in: its live text has words"
+                );
+                false
+            }
             Some(false) => {
                 let peak = self.samples[..released]
                     .iter()
@@ -711,8 +733,8 @@ struct Recording {
     /// This capture already logged why it has no live stream, so the retry
     /// on every audio chunk never repeats it.
     stream_refusal_logged: bool,
-    /// This capture already asked the engine to warm an idle model.
-    prewarm_sent: bool,
+    /// When this capture last asked the engine to warm an idle model.
+    prewarm_sent: Option<std::time::Instant>,
     pub(super) limit_reached: bool,
     limit_notified: bool,
     /// Whether this recording's stream should show the live text plate,
@@ -809,7 +831,7 @@ impl Recording {
             pause_chunks: None,
             feed_limit: None,
             stream_refusal_logged: false,
-            prewarm_sent: false,
+            prewarm_sent: None,
             limit_reached: false,
             limit_notified: false,
             show_live_text: false,
@@ -1378,8 +1400,15 @@ impl DictationCapture {
         // since before a sleep or a long pause warms while the user speaks,
         // not after they stop (#3718). On macOS ggml lets Metal weights go
         // after about three minutes idle, so the first dictation after a
-        // break paid over a second to bring them back (#3961).
-        if !std::mem::replace(&mut recording.prewarm_sent, true) {
+        // break paid over a second to bring them back (#3961). The ask
+        // repeats every few seconds while recording: a discrete GPU can
+        // suspend itself after about 8 s idle and take 2 s to resume, so a
+        // long offline recording keeps it awake until release (#4045). The
+        // engine skips a repeat on a model that ran recently, and a live
+        // stream ignores it.
+        let now = std::time::Instant::now();
+        if crate::transcription::gguf_session::prewarm_due(recording.prewarm_sent, now) {
+            recording.prewarm_sent = Some(now);
             engine.prewarm();
         }
         if recording.pause_chunks.is_some()
@@ -1844,6 +1873,45 @@ mod tests {
         // The level gate runs first: a silent capture never reaches the
         // detector.
         assert!(clip(vec![0.0; 16_000]).is_near_silent());
+    }
+
+    #[test]
+    fn live_text_words_overrule_a_speech_detector_that_heard_none() {
+        use crate::transcription::engine::Command;
+        let (engine, commands) = TranscriptionEngine::for_test();
+        let engine = engine.with_live_text();
+        let with_stream = |samples: Vec<f32>| {
+            let mut clip = DictationClip::for_test(samples);
+            clip.stream = Some(Box::new(engine.begin().unwrap()));
+            let partials = commands
+                .try_iter()
+                .find_map(|command| match command {
+                    Command::Begin { partials, .. } => partials,
+                    _ => None,
+                })
+                .expect("live text gives the stream a slot");
+            (clip, partials)
+        };
+        let said = |tentative: &str| Partial {
+            stable: String::new(),
+            tentative: tentative.into(),
+        };
+        let _detector = crate::transcription::speech_detector::override_for_test(Some(false));
+
+        let (clip, partials) = with_stream(tone(0.1, 16_000).collect());
+        assert!(clip.is_near_silent(), "no live text yet");
+        partials.publish(said(" ."));
+        assert!(clip.is_near_silent(), "punctuation alone is not a word");
+        partials.publish(said("hello there"));
+        assert!(!clip.is_near_silent(), "the live text heard words");
+        // The engine clears an interrupted stream's text.
+        partials.publish(Partial::default());
+        assert!(clip.is_near_silent());
+
+        // The level gate still runs first.
+        let (silent, partials) = with_stream(vec![0.0; 16_000]);
+        partials.publish(said("hello"));
+        assert!(silent.is_near_silent());
     }
 
     #[test]

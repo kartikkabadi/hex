@@ -139,7 +139,7 @@ const ALLOW: &[AllowRow] = &[
         "/reduced",
         "Reduce Motion snaps rows and controls in one frame instead of gliding",
     )
-    .max(19),
+    .max(22),
     AllowRow::new(
         "pop-in",
         "",

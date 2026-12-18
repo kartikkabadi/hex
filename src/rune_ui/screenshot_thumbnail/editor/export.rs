@@ -26,10 +26,38 @@ pub(super) fn screen_under_pointer() -> [f32; 2] {
         .map_or([1440.0, 900.0], |[_, _, w, h]| [w as f32, h as f32])
 }
 
-/// The PNG at `path`, as a shot: its pixels and its pixels per point.
+/// The PNG or JPEG at `path`, as a shot: its pixels and its pixels per point.
 pub(super) fn decode(path: &std::path::Path) -> anyhow::Result<Shot> {
-    let file = std::io::BufReader::new(std::fs::File::open(path)?);
-    let mut decoder = png::Decoder::new(file);
+    decode_bytes(&std::fs::read(path)?)
+}
+
+pub(super) fn decode_bytes(bytes: &[u8]) -> anyhow::Result<Shot> {
+    let (size, rgba, scale) = if super::image_layer::is_jpeg(bytes) {
+        let decoded = super::image_layer::decode_jpeg_bytes(bytes)?;
+        (
+            [decoded.width, decoded.height],
+            decoded.rgba,
+            super::image_layer::jpeg_scale(bytes),
+        )
+    } else {
+        decode_png(bytes)?
+    };
+    let rgba = Arc::new(rgba);
+    let image = rune::ImageCache::new(Arc::new(|| {})).rgba(size[0], size[1], (*rgba).clone());
+    image
+        .wait()
+        .map_err(|_| anyhow::anyhow!("could not decode the screenshot"))?;
+    Ok(Shot {
+        image,
+        rgba,
+        size,
+        scale,
+    })
+}
+
+/// The PNG in `bytes`, as its pixels and its pixels per point.
+fn decode_png(bytes: &[u8]) -> anyhow::Result<([u32; 2], Vec<u8>, f32)> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
     decoder.set_transformations(png::Transformations::normalize_to_color8());
     let mut reader = decoder.read_info()?;
     let scale = reader
@@ -59,18 +87,7 @@ pub(super) fn decode(path: &std::path::Path) -> anyhow::Result<Shot> {
         png::ColorType::Grayscale => buffer.iter().flat_map(|&v| [v, v, v, 255]).collect(),
         png::ColorType::Indexed => anyhow::bail!("an indexed PNG wasn't expanded"),
     };
-    let rgba = Arc::new(rgba);
-    let image =
-        rune::ImageCache::new(Arc::new(|| {})).rgba(info.width, info.height, (*rgba).clone());
-    image
-        .wait()
-        .map_err(|_| anyhow::anyhow!("could not decode the screenshot"))?;
-    Ok(Shot {
-        image,
-        rgba,
-        size: [info.width, info.height],
-        scale,
-    })
+    Ok(([info.width, info.height], rgba, scale))
 }
 
 /// What an export draws.
@@ -97,20 +114,49 @@ impl std::fmt::Display for MarksNotDrawn {
 impl std::error::Error for MarksNotDrawn {}
 
 impl Export {
-    /// The edited shot as a PNG: cropped, with its marks drawn as the
-    /// editor draws them, at the shot's own pixels. When the marks can't
-    /// be drawn it fails with [`MarksNotDrawn`] rather than give the shot
-    /// without them.
-    pub(super) fn png(&self) -> anyhow::Result<Vec<u8>> {
+    /// The edited shot as pixels: cropped, with its marks drawn as the
+    /// editor draws them, at the shot's own pixels, and the rectangle of the
+    /// shot those pixels came from. When the marks can't be drawn it fails
+    /// with [`MarksNotDrawn`] rather than give the shot without them.
+    fn pixels(&self) -> anyhow::Result<([u32; 4], Vec<u8>)> {
         let rect = marks::pixel_rect(self.crop, self.size);
-        let rgba = if self.marks.is_empty() {
-            marks::crop(&self.rgba, self.size[0], rect)
+        let rgba = if self.marks.iter().all(|m| matches!(m, Mark::Redact { .. })) {
+            let mut pixels = marks::crop(&self.rgba, self.size[0], rect);
+            self.redact(&mut pixels, rect);
+            pixels
         } else if self.marks.iter().all(|m| matches!(m, Mark::Image(_))) {
             super::image_layer::composite_all_images(&self.rgba, self.size, rect, &self.marks)
         } else {
             self.render(rect).map_err(MarksNotDrawn)?
         };
+        Ok((rect, rgba))
+    }
+
+    /// The edited shot as a PNG.
+    pub(super) fn png(&self) -> anyhow::Result<Vec<u8>> {
+        let (rect, rgba) = self.pixels()?;
         encode(rect[2], rect[3], &rgba, self.scale)
+    }
+
+    /// The edited shot as a JPEG at `quality` (1–100), for a save in the
+    /// still settings' JPEG format.
+    pub(super) fn jpeg(&self, quality: u32) -> anyhow::Result<Vec<u8>> {
+        let (rect, rgba) = self.pixels()?;
+        encode_jpeg(rect[2], rect[3], &rgba, self.scale, quality)
+    }
+
+    /// Replace pixels rather than blend a shape over potentially sensitive content.
+    /// Coordinates are in the original shot; the buffer may already be cropped.
+    fn redact(&self, pixels: &mut [u8], [x, y, w, h]: [u32; 4]) {
+        for [left, top, right, bottom] in self.marks.iter().filter_map(Mark::redaction) {
+            let col = |v: f32| (v as u32).saturating_sub(x).min(w) as usize;
+            let row = |v: f32| (v as u32).saturating_sub(y).min(h) as usize;
+            for i in row(top)..row(bottom) {
+                let offset = i * w as usize;
+                pixels.as_chunks_mut::<4>().0[offset + col(left)..offset + col(right)]
+                    .fill([0, 0, 0, 255]);
+            }
+        }
     }
 
     /// The shot inside `rect` with the marks over it, drawn on the GPU.
@@ -122,7 +168,21 @@ impl Export {
             self.size[0].max(self.size[1]) <= max,
             "the shot is larger than the GPU draws ({max} px)"
         );
-        while self.image.pixels().size() == (0, 0) {
+        // Mask the source before GPU sampling. The normal mark pass also covers
+        // any pasted images below a redaction, preserving layer order.
+        let image = if self.marks.iter().any(|m| matches!(m, Mark::Redact { .. })) {
+            let [w, h] = self.size;
+            let mut pixels = self.rgba.as_ref().clone();
+            self.redact(&mut pixels, [0, 0, w, h]);
+            let image = rune::ImageCache::new(Arc::new(|| {})).rgba(w, h, pixels);
+            image
+                .wait()
+                .map_err(|_| anyhow::anyhow!("could not upload the redacted shot"))?;
+            image
+        } else {
+            self.image.clone()
+        };
+        while image.pixels().size() == (0, 0) {
             std::thread::yield_now();
         }
         for mark in &self.marks {
@@ -134,7 +194,7 @@ impl Export {
         }
         let [x, y, w, h] = rect;
         let state = ExportView {
-            image: self.image.clone(),
+            image,
             size: self.size,
             scale: self.scale,
             marks: self.marks.clone(),
@@ -172,29 +232,55 @@ fn encode(width: u32, height: u32, rgba: &[u8], _scale: f32) -> anyhow::Result<V
     Ok(bytes)
 }
 
-/// `png` to `out`; a send says `words`, or [`SEND_TEXT`] without any.
+/// The JPEG `screenshots` writes, marked with its pixels per point.
 #[cfg(target_os = "macos")]
-pub(super) fn deliver(out: &Out, png: &[u8], words: &str) -> anyhow::Result<()> {
+fn encode_jpeg(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    scale: f32,
+    quality: u32,
+) -> anyhow::Result<Vec<u8>> {
+    crate::screenshots::save::encode_jpeg(width, height, rgba, f64::from(scale), quality)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn encode_jpeg(
+    _width: u32,
+    _height: u32,
+    _rgba: &[u8],
+    _scale: f32,
+    _quality: u32,
+) -> anyhow::Result<Vec<u8>> {
+    anyhow::bail!("the screenshot editor saves JPEG on macOS only")
+}
+
+/// `bytes` to `out`, as the still's format names them; a send says `words`,
+/// or [`SEND_TEXT`] without any. Copying, sending, and previewing always
+/// write PNG, so the clipboard and a chat get the lossless picture; a save
+/// writes the format the still settings chose.
+#[cfg(target_os = "macos")]
+pub(super) fn deliver(out: &Out, bytes: &[u8], words: &str) -> anyhow::Result<()> {
     use crate::screenshots::save;
     match out {
-        Out::Copy => save::copy(png, None),
-        Out::Save(path) => save::write_to(path, png),
+        Out::Copy => save::copy(bytes, None),
+        Out::Save(path) => save::write_to(path, bytes),
         Out::Send(dest) => {
             let folder = scratch();
-            let path = save::write(&folder, png)?;
+            let path = save::write(&folder, bytes)?;
             let text = if words.is_empty() { SEND_TEXT } else { words };
             crate::capture_host::send_image(&dest.session, text, &path)
         }
         Out::Preview => {
             let folder = scratch();
-            let path = save::write(&folder, png)?;
+            let path = save::write(&folder, bytes)?;
             crate::rune_ui::screenshot_thumbnail::files::open_in_preview_sync(&path)
         }
     }
 }
 
 #[cfg(not(target_os = "macos"))]
-pub(super) fn deliver(out: &Out, png: &[u8], _: &str) -> anyhow::Result<()> {
+pub(super) fn deliver(out: &Out, bytes: &[u8], _: &str) -> anyhow::Result<()> {
     match out {
         Out::Preview => {
             let folder = std::env::temp_dir().join("hex-screenshots");
@@ -203,7 +289,7 @@ pub(super) fn deliver(out: &Out, png: &[u8], _: &str) -> anyhow::Result<()> {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_millis());
             let path = folder.join(format!("hex-preview-{stamp}.png"));
-            std::fs::write(&path, png)?;
+            std::fs::write(&path, bytes)?;
             crate::rune_ui::screenshot_thumbnail::files::open_in_preview_sync(&path)
         }
         _ => anyhow::bail!("the screenshot editor exports on macOS only"),
@@ -214,6 +300,9 @@ pub(super) fn deliver(out: &Out, png: &[u8], _: &str) -> anyhow::Result<()> {
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(super) struct ClipExport {
     pub(super) movie: std::path::PathBuf,
+    /// An export can outlive its panel. Copy holds this through the
+    /// clipboard's own handoff in save::copy_saved.
+    _guard: Option<Arc<dyn Send + Sync>>,
     /// The span kept, when it's less than the whole recording.
     pub(super) trim: Option<[u64; 2]>,
     /// How it's made smaller; none keeps it as recorded.
@@ -222,9 +311,110 @@ pub(super) struct ClipExport {
     /// The contact sheet's RGBA and size.
     pub(super) sheet: Option<(u32, u32, Vec<u8>)>,
     pub(super) words: String,
+    /// Durable exports from this open recording.
+    saved_movies: super::clip::SavedMovies,
+    /// Where explicit Send persists user-visible exports; tests override it.
+    pub(super) folder: Option<std::path::PathBuf>,
 }
 
 impl ClipExport {
+    pub(super) fn new(clip: &super::Clip, shrink: Option<super::clip::Shrink>) -> Self {
+        Self {
+            movie: clip.movie.clone(),
+            _guard: clip.guard.clone(),
+            trim: clip.trimmed().then_some(clip.trim),
+            shrink,
+            length_ms: clip.trim[1] - clip.trim[0],
+            saved_movies: clip.saved_movies.clone(),
+            folder: None,
+            sheet: super::clip::sheet(&clip.sheet_frames()),
+            words: clip.words_in_trim(),
+        }
+    }
+
+    /// Remember an export only after it exists, keeping one durable path for
+    /// each edit state so a later Send reuses the newest Save.
+    #[cfg(target_os = "macos")]
+    fn remember_saved(&self, path: &std::path::Path) {
+        let mut saved = self
+            .saved_movies
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        Self::record_saved(&mut saved, self.trim, self.shrink, path);
+    }
+
+    #[cfg(target_os = "macos")]
+    fn record_saved(
+        saved: &mut Vec<super::clip::SavedMovie>,
+        trim: Option<[u64; 2]>,
+        shrink: Option<super::clip::Shrink>,
+        path: &std::path::Path,
+    ) {
+        saved.retain(|entry| !(entry.trim == trim && entry.shrink == shrink) && entry.path != path);
+        saved.push(super::clip::SavedMovie {
+            path: path.to_path_buf(),
+            trim,
+            shrink,
+        });
+    }
+
+    /// Explicit Send must publish a path that survives this panel and any
+    /// private temporary lease. Reuse an existing export for the same edit
+    /// state, or a durable unedited recording; otherwise persist one in the
+    /// screenshots folder before the session message names it.
+    #[cfg(target_os = "macos")]
+    pub(super) fn sent_movie(
+        &self,
+        progress: &mut dyn FnMut(f64),
+    ) -> anyhow::Result<std::path::PathBuf> {
+        let mut saved = self
+            .saved_movies
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(path) = saved
+            .iter()
+            .rev()
+            .find(|entry| {
+                entry.trim == self.trim && entry.shrink == self.shrink && entry.path.is_file()
+            })
+            .map(|entry| entry.path.clone())
+        {
+            return Ok(path);
+        }
+        saved.retain(|entry| entry.path.is_file());
+        if self.trim.is_none() && self.shrink.is_none() && !self.private_source() {
+            anyhow::ensure!(self.movie.is_file(), "the recording is no longer available");
+            return Ok(self.movie.clone());
+        }
+        let folder = self
+            .folder
+            .clone()
+            .unwrap_or_else(|| crate::app_settings::screenshot_settings().folder());
+        let movie = if self.trim.is_none() && self.shrink.is_none() {
+            crate::screenshots::save::copy_recording(&folder, &self.movie)?
+        } else {
+            let movie = crate::screenshots::save::recording_path(&folder);
+            super::clip::write_span(&self.movie, self.trim, self.shrink, &movie, progress)?;
+            movie
+        };
+        Self::record_saved(&mut saved, self.trim, self.shrink, &movie);
+        Ok(movie)
+    }
+
+    /// Whether the source path is leased or lives in the private temporary
+    /// artifact store, rather than a user export or capture package.
+    #[cfg(target_os = "macos")]
+    fn private_source(&self) -> bool {
+        if self._guard.is_some() {
+            return true;
+        }
+        crate::app_paths::support_dir().is_ok_and(|support| {
+            let root = support.join("screenshots").join("tmp");
+            self.movie.starts_with(&root)
+                || std::fs::canonicalize(&root).is_ok_and(|root| self.movie.starts_with(root))
+        })
+    }
+
     /// The span kept, as a movie: copied as a file, saved in the
     /// screenshots folder, or sent as its contact sheet with its words and
     /// the movie's path. `progress` hears how far a shrink is.
@@ -237,10 +427,15 @@ impl ClipExport {
                 save::copy_saved(&movie, true)
             }
             Out::Save(path) => {
-                super::clip::write_span(&self.movie, self.trim, self.shrink, path, progress)
+                let result =
+                    super::clip::write_span(&self.movie, self.trim, self.shrink, path, progress);
+                if result.is_ok() {
+                    self.remember_saved(path);
+                }
+                result
             }
             Out::Send(dest) => {
-                let movie = self.written(progress)?;
+                let movie = self.sent_movie(progress)?;
                 let (w, h, rgba) = self
                     .sheet
                     .as_ref()
@@ -256,9 +451,8 @@ impl ClipExport {
         }
     }
 
-    /// The movie to copy or send: the recording itself when it's kept
-    /// whole as recorded, which is already saved, else a new one beside
-    /// the editor's other exports.
+    /// The movie to copy or preview: the recording itself when kept whole,
+    /// else a scratch export beside the editor's other temporary files.
     #[cfg(target_os = "macos")]
     fn written(&self, progress: &mut dyn FnMut(f64)) -> anyhow::Result<std::path::PathBuf> {
         if self.trim.is_none() && self.shrink.is_none() {
@@ -275,7 +469,7 @@ impl ClipExport {
     }
 }
 
-/// Where copied and sent exports are written: they aren't saves.
+/// Scratch space for edited previews and clipboard copies.
 #[cfg(target_os = "macos")]
 fn scratch() -> std::path::PathBuf {
     std::env::temp_dir().join("hex-screenshots")
@@ -283,7 +477,7 @@ fn scratch() -> std::path::PathBuf {
 
 /// What a sent recording says: its words, then where its movie is.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn clip_text(words: &str, movie: &std::path::Path, length_ms: u64) -> String {
+pub(super) fn clip_text(words: &str, movie: &std::path::Path, length_ms: u64) -> String {
     let line = format!(
         "Screen recording ({}): {}",
         super::clip::duration_label(length_ms),
@@ -368,4 +562,105 @@ fn export_view(s: &ExportView, _: &mut Cx<ExportView>) -> El {
         }
     }
     el().w_full().h_full().child(shot)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cropped_png_replaces_every_pixel_touched_by_a_redaction() {
+        let size = [40, 30];
+        let rgba = Arc::new([40, 120, 200, 255].repeat(40 * 30));
+        let image = rune::ImageCache::new(Arc::new(|| {})).rgba(size[0], size[1], (*rgba).clone());
+        image.wait().unwrap();
+        let export = Export {
+            image,
+            rgba,
+            size,
+            scale: 1.0,
+            marks: vec![Mark::Redact {
+                from: [29.2, 21.7],
+                to: [10.8, 8.5],
+            }],
+            crop: Some([5.0, 4.0, 30.0, 24.0]),
+        };
+        let png = export.png().unwrap();
+        let back = super::super::image_layer::decode_png_bytes(&png).unwrap();
+        assert_eq!([back.width, back.height], [30, 24]);
+        let at = |x: u32, y: u32| -> [u8; 4] {
+            let start = ((y * back.width + x) * 4) as usize;
+            back.rgba[start..start + 4].try_into().unwrap()
+        };
+        // The crop's redaction is shot [10..30) x [8..22) at crop [5..25) x [4..18).
+        for y in 0..24 {
+            for x in 0..30 {
+                let expected = if (5..25).contains(&x) && (4..18).contains(&y) {
+                    [0, 0, 0, 255]
+                } else {
+                    [40, 120, 200, 255]
+                };
+                assert_eq!(at(x, y), expected, "({x}, {y})");
+            }
+        }
+    }
+
+    /// Writes `jpeg` to a temp file and opens it as the editor does.
+    fn open_jpeg(tag: &str, jpeg: &[u8]) -> Shot {
+        let path =
+            std::env::temp_dir().join(format!("hex-editor-{tag}-{}.jpg", std::process::id()));
+        std::fs::write(&path, jpeg).unwrap();
+        let shot = decode(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        shot
+    }
+
+    #[test]
+    fn a_jpeg_opens_at_the_pixels_per_point_it_was_saved_with() {
+        let mut jpeg = Vec::new();
+        let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 90);
+        encoder.set_pixel_density(image::codecs::jpeg::PixelDensity::dpi(144));
+        let rgb: Vec<u8> = (0..8 * 2 * 3).map(|n| (n * 13 % 256) as u8).collect();
+        encoder
+            .encode(&rgb, 8, 2, image::ExtendedColorType::Rgb8)
+            .unwrap();
+        let shot = open_jpeg("jpeg-open", &jpeg);
+        assert_eq!((shot.size, shot.scale), ([8, 2], 2.0));
+        assert_eq!(shot.rgba.len(), 8 * 2 * 4);
+        assert!(
+            shot.rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|pixel| pixel[3] == 255),
+            "the JPEG has no transparency"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_jpeg_export_keeps_the_density_and_flattens_transparency_onto_white() {
+        let size = [32, 16];
+        let rgba = Arc::new([0u8, 0, 0, 0].repeat(32 * 16));
+        let image = rune::ImageCache::new(Arc::new(|| {})).rgba(size[0], size[1], (*rgba).clone());
+        image.wait().unwrap();
+        let export = Export {
+            image,
+            rgba,
+            size,
+            scale: 2.0,
+            marks: Vec::new(),
+            crop: None,
+        };
+        let jpeg = export.jpeg(90).unwrap();
+        assert_eq!(super::super::image_layer::jpeg_scale(&jpeg), 2.0);
+        let shot = open_jpeg("jpeg-export", &jpeg);
+        assert_eq!(shot.size, size);
+        assert_eq!(shot.scale, 2.0, "it keeps the shot's pixels per point");
+        let white = &shot.rgba[..3];
+        assert!(
+            white.iter().all(|channel| *channel > 240),
+            "transparent became white: {white:?}"
+        );
+    }
 }

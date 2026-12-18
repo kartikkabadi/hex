@@ -689,7 +689,9 @@ fn term_row(p: Paint, entry: &TermRow, added: bool) -> El {
                     ui.vocabulary.field(id, false)
                 }))
                 .build(p.k)
-                .key("term"),
+                .key("term")
+                .shrink()
+                .min_w(120.0),
         )
         .child(
             TextInput::new(&entry.sounds_like)
@@ -725,7 +727,12 @@ fn column_labels(p: Paint) -> El {
         .pl(SIDE_ROOM)
         .mb(LABEL_GAP)
         .gap(8.0)
-        .child(label("term-label", tr("Spell as"), p.muted()).w(TERM_WIDTH))
+        .child(
+            label("term-label", tr("Spell as"), p.muted())
+                .w(TERM_WIDTH)
+                .shrink()
+                .min_w(120.0),
+        )
         .child(label("sounds-like-label", tr("Misheard as"), p.muted()))
         .child(label("optional", tr("optional"), p.faint()))
 }

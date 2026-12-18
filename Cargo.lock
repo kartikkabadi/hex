@@ -2475,7 +2475,7 @@ checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
 name = "hex"
-version = "3.8.1"
+version = "3.9.0"
 dependencies = [
  "ab_glyph",
  "anyhow",
@@ -2500,6 +2500,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.3",
  "hound",
+ "image",
  "libc",
  "native-tls",
  "objc2 0.6.5",
@@ -2525,6 +2526,7 @@ dependencies = [
  "rubato",
  "rune",
  "rune-kit",
+ "rune-knobs",
  "rune-motion",
  "rune-theme-opencode",
  "rustfft",
@@ -5842,6 +5844,14 @@ dependencies = [
  "rune-headless",
  "rune-motion",
  "unicode-segmentation",
+]
+
+[[package]]
+name = "rune-knobs"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune.git?rev=21b8b993dd96148fcda3d74081eb30c9cf01a5e6#21b8b993dd96148fcda3d74081eb30c9cf01a5e6"
+dependencies = [
+ "rune",
 ]
 
 [[package]]

@@ -31,9 +31,9 @@ its title in the interface language, its English source, English keywords
 (former titles included), and the heading the row sits under.
 `scripts/check find_popover` renders every scene and fails when a row has no
 entry or its title or section drifts; a row of a feature that is off says so
-("Meetings is off") and leads to where it turns on. Labs › Inline settings search in
-sidebar (off by default, `labs.sidebar_search`) turns the button into a
-field with no box at rest, as OpenCode's Settings search: typing replaces the
+("Meetings is off") and leads to where it turns on. Labs › New settings
+layout (off by default, `labs.new_settings_window`) turns the button into a
+filled field as tall as the sidebar's items: typing replaces the
 navigation with results grouped by sidebar item, and labs stop at three before
 "Show all N labs". ⌘F (Ctrl+F) focuses the field, except in Labs, which keeps
 its own search; ⌘K still opens the popover. Results stay after a pick, the first
@@ -181,7 +181,8 @@ the inner shape is free and takes its component's own token.
 | Capsule chip, inset 4 | 10 | `radius.xl` | `14 - 4` (compile-time assert) |
 | Capsule row, inset 6 | 8 | `radius.lg` | `14 - 6` (compile-time assert) |
 | Capsule push button, inset 8 | 6 | `radius.md` | `14 - 8` (compile-time assert) |
-| Dot, knob, switch | `h / 2` | pill | |
+| Switch track, thumb | 4, 2 | `Switch::web()` | 24 × 16 track, 12 × 12 thumb inset 2 pt |
+| Dot, knob | `h / 2` | pill | |
 
 Agent prompts have the same icon size, title weight and text column as the
 settings above them. Each is a two-line row. Its hover sits 4 pt inside the
@@ -295,6 +296,62 @@ missing capability omits the row instead of imitating it.
 - Exception: native macOS menus (`macos_rune/status_item.rs` and the app menu in
   `macos_rune.rs`) follow the macOS title-case convention ("Check for
   Updates…", "Paste Last Dictation", "Stop & Transcribe").
+
+## Tune a local window
+
+To try the panel without starting the service or reading your settings,
+run `cargo run --features live-knobs -- app -- --scene mac-settings`.
+Use `mac-settings-rows` for the new layout; on macOS,
+`mac-settings-rows-knobs` is the same fixture with Capture (Screenshots
+and Annotate) available in the sidebar. To run the full app with a
+separate data folder on macOS:
+
+```sh
+HEX_APPLICATION_SUPPORT_DIR="$HOME/Library/Application Support/hex-dev" cargo run --features live-knobs -- app
+```
+
+In the settings window, press Control+Option+Command+K on macOS or
+Ctrl+Alt+Shift+K on Windows and Linux. At 1,200 pt or wider the panel docks
+on the right. Drag its left edge to resize it. In a narrower window it
+floats over Hex and you can drag its header. Resize Hex to switch between
+the two without losing edits. Try `--size 1320x760` after the scene name.
+
+Expand a group in the dock or choose one from the floating menu. Click the
+target to pick a row or heading directly. The floating panel moves out of
+the way while you pick. Pick the pane title for View heading or the gutter
+beside a card for View container. Window is available only in the panel.
+Search controls the sidebar search field and the input in the ⌘K palette.
+
+Expand **Groups** for the three spacing sliders. **Gap between groups** changes
+the space after each group. **Heading to group gap** changes the space
+between a section heading and its card. **Gap below view title** adjusts
+the inset below the fixed header. It moves the first heading, bare card,
+Labs filters or both columns of a reading pane. At zero the content starts
+at the header edge. Centered empty states have no top inset.
+Click the target and pick any of these gaps or a card edge.
+For example, pick the space between General and Shortcut. Picking the
+heading itself opens **Section headings** for its type, color and inset.
+
+Try Recordings / Settings in `meetings-settings` for Segmented controls.
+In `mac-voice-filter`, pick an effect tile, the waveform or the Example /
+Your voice switch. Open Adjust effect before picking a slider. These controls
+change the layout while leaving the audio settings alone.
+
+In Meetings or History, pick a list item for List rows, or the search row
+or document for Reading panes. Pick an empty state’s badge to adjust its
+size and spacing. Pick a settings description for its type, color and gap,
+a row for its title and icon, or a push button for its size and corners.
+Controls labeled “Extra” add to each component’s own measurements.
+The same controls work with Labs › New settings layout on or off.
+
+Drag a slider or choose a token. Copy puts the current group’s values on
+the clipboard. Reset restores the group and Undo steps back through edits.
+Escape closes the panel; edits and presets last until the window state is
+discarded. They never write settings or change HUD Lab. Release builds
+and builds stamped with `HEX_BUILD_CHANNEL` omit the inspector.
+The `live-knobs` feature is opt-in and default CI omits it; run its
+feature-specific tests with
+`HEX_NO_AUDIO=1 cargo nextest run --locked --features live-knobs --bin hex knobs_preview`.
 
 ## Verification
 

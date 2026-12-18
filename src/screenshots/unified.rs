@@ -3,29 +3,48 @@
 //! handles its actions and keys, claims its place in the overlay dock, and
 //! hands off Shift-to-Annotate.
 
-use super::picker::{Chord, Open, PermissionOutcome, Purpose};
+use super::picker::{Chord, Launch, Open, PermissionOutcome, Purpose};
 use crate::app_settings::RecordKind;
 use crate::capture_host::{CaptureCommand, CaptureControl, CaptureTarget};
 use crate::desktop::overlay_dock::{self, Claim, Surface};
 use crate::rune_ui::capture_capsule::picker::unified::{
-    AnnotateAim, Bar, BarAction, RecordOptions, resolve_window_under_pointer,
+    AnnotateAim, Bar, BarAction, Controls, RecordOptions, resolve_window_under_pointer,
 };
 use crate::rune_ui::capture_capsule::toolbar;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Whether the bar's Options are open, as the bar last said: the session tap
 /// reads it off the main thread, so Escape closes them before the picker.
 static OPTIONS_OPEN: AtomicBool = AtomicBool::new(false);
 
-/// Whether Annotate / screen recording actions are currently available in the
-/// unified picker (Annotate enabled and no capture already recording).
-pub(super) fn can_capture() -> bool {
+/// The unified picker session whose bar controls were last staged.
+static SESSION: Mutex<Option<u64>> = Mutex::new(None);
+
+/// Whether Annotate can start a capture now: Annotate is on and nothing is
+/// recording yet.
+pub(super) fn annotate_available() -> bool {
     crate::app_settings::capture_on() && crate::capture_host::snapshot().recording.is_none()
+}
+
+/// Whether screen recording can start a capture now: the recording feature is
+/// on and nothing is recording yet. Independent of Annotate and stills.
+pub(super) fn recording_available() -> bool {
+    crate::app_settings::screen_recording_on()
+        && crate::capture_host::snapshot().recording.is_none()
+}
+
+/// Whether Shift-to-Annotate may fire for the open unified picker: the picker
+/// is open, its menu is closed, and Annotate is available. This replaces the
+/// picker state's recording gate for Shift (it is independent of recording).
+pub(super) fn annotate_ready() -> bool {
+    let state = super::front();
+    state.is_unified() && state.open(toolbar::menu_open) == Open::Picker && annotate_available()
 }
 
 /// Opens the unified picker for recording, starting on the saved `record_kind`.
 pub(super) fn open_record() -> bool {
-    if !can_capture() {
+    if !recording_available() {
         return false;
     }
     let mode = crate::app_settings::screenshot_settings().record_kind;
@@ -35,33 +54,55 @@ pub(super) fn open_record() -> bool {
 /// Stages picker session `id` on the main thread, transitioning `FRONT` from
 /// `PickerAsking` to `PickerReady` at the moment the session configures so keys
 /// and Shift cannot fire against an invisible picker.
-pub(super) fn stage_session(id: u64, opened: std::time::Instant, fast_path: bool) {
+pub(super) fn stage_session(
+    id: u64,
+    opened: std::time::Instant,
+    fast_path: bool,
+    delay: u32,
+    opening: super::freeze::Opening,
+) {
+    let frames = opening.frames();
     let Some(overlays) = super::OVERLAYS.get() else {
         return;
     };
     overlays
         .picker
-        .open_session_with(id, opened, fast_path, move || {
+        .open_session_with(id, opened, fast_path, frames, move || {
             let mut state = super::front();
-            let is_unified = crate::labs::unified_capture();
-            let annotate = can_capture();
-            let PermissionOutcome::Allowed(intent) =
-                state.picker_permission(id, true, is_unified, annotate)
-            else {
-                return None;
+            // The picker's record gate is recording's own availability; the
+            // Annotate keycap is kept separately in `Bar::annotate`.
+            let recording = recording_available();
+            let intent = match state.stage_picker(
+                id,
+                crate::labs::unified_capture(),
+                recording,
+                delay,
+                opening,
+            ) {
+                PermissionOutcome::Allowed(intent) => intent,
+                PermissionOutcome::Stale => return None,
+                PermissionOutcome::Denied => {
+                    drop(state);
+                    tracing::warn!("could not freeze the screenshot picker displays");
+                    crate::feedback::play(crate::feedback::Tone::Error);
+                    return None;
+                }
             };
+            let is_unified = state.is_unified();
+            let launch = state.picker_launch().unwrap_or_default();
             super::shift::set_dragging(false);
             OPTIONS_OPEN.store(false, Ordering::Release);
-            let (bar, screen_label) = if is_unified {
+            let (bar, screen_label, load_mics) = if is_unified {
                 let settings = crate::app_settings::screenshot_settings();
+                let controls = Controls::of(&settings);
+                let annotate = annotate_available();
+                let load_mics = controls.recording;
                 super::shift::arm(super::normalized_flags());
                 (
                     Some(Bar {
-                        purpose: if annotate {
-                            intent.purpose
-                        } else {
-                            Purpose::Shot
-                        },
+                        purpose: intent.purpose,
+                        controls,
+                        show_toolbar: launch.shows_toolbar(),
                         annotate,
                         options: RecordOptions::of(&settings),
                         options_open: false,
@@ -71,8 +112,11 @@ pub(super) fn stage_session(id: u64, opened: std::time::Instant, fast_path: bool
                         system_audio: settings.record_system_audio,
                         over: false,
                         act,
+                        timer_seconds: delay,
+                        timer_armed: false,
                     }),
                     crate::desktop::i18n::tr("Full screen"),
+                    load_mics,
                 )
             } else {
                 (
@@ -81,12 +125,18 @@ pub(super) fn stage_session(id: u64, opened: std::time::Instant, fast_path: bool
                         Purpose::Record => {
                             crate::desktop::i18n::tr("Full screen · Click to record")
                         }
-                        Purpose::Shot => crate::desktop::i18n::tr("Full screen · Click to capture"),
+                        Purpose::Shot | Purpose::Text => {
+                            crate::desktop::i18n::tr("Full screen · Click to capture")
+                        }
                     },
+                    false,
                 )
             };
             drop(state);
-            if is_unified && annotate {
+            if is_unified {
+                *SESSION.lock().unwrap_or_else(|error| error.into_inner()) = Some(id);
+            }
+            if is_unified && load_mics {
                 spawn_microphone_load(id);
             }
             Some((intent.mode.into_mode(), screen_label, bar))
@@ -113,22 +163,72 @@ pub(super) fn spawn_microphone_load(id: u64) {
     }
 }
 
-/// Updates `bar.annotate` (and resets `bar.purpose` to `Shot` when false) for
-/// the active unified session `id`. Call while holding `FRONT` to preserve FIFO
-/// update ordering on the main thread.
-pub(super) fn set_annotate_available(id: u64, available: bool) {
+/// Re-snapshots the unified bar's independent stills, recording, and Annotate
+/// controls for session `id` if it is still current.
+fn sync_bar_controls(id: u64, launch: Launch) {
     if let Some(overlays) = super::OVERLAYS.get() {
         overlays.picker.update_bar_if(
             id,
             move || super::front().picker_current(id),
             move |bar| {
-                bar.annotate = available;
-                if !available {
-                    bar.purpose = Purpose::Shot;
-                }
+                let settings = crate::app_settings::screenshot_settings();
+                bar.controls = Controls::of(&settings);
+                bar.show_toolbar = launch.shows_toolbar();
+                bar.annotate = annotate_available();
             },
         );
     }
+}
+
+/// Reconciles the open picker session when feature switches or recording
+/// state change. Call while holding `FRONT` to preserve FIFO ordering on the
+/// main thread. Returns the unified session id whose microphones should load
+/// when recording just became available. Annotate and recording never gate
+/// each other; a picker with neither stills nor recording available closes.
+pub(super) fn reconcile_picker(state: &mut super::picker::Front, unified_on: bool) -> Option<u64> {
+    let settings = crate::app_settings::screenshot_settings();
+    let controls = Controls::of(&settings);
+    let available = controls.stills || controls.recording;
+    if state.is_unified() && !unified_on {
+        if let Some(id) = state.cancel_picker() {
+            super::shift::set_dragging(false);
+            dock(None);
+            super::close_session(id);
+            *SESSION.lock().unwrap_or_else(|error| error.into_inner()) = None;
+        }
+        return None;
+    }
+    if state.is_unified() {
+        if !available {
+            if let Some(id) = state.cancel_picker() {
+                super::shift::set_dragging(false);
+                dock(None);
+                super::close_session(id);
+                *SESSION.lock().unwrap_or_else(|error| error.into_inner()) = None;
+            }
+            return None;
+        }
+        let launch = state.picker_launch().unwrap_or_default();
+        let front_id = state.reconcile_unified_annotate(controls.recording);
+        let id = front_id.or_else(|| *SESSION.lock().unwrap_or_else(|error| error.into_inner()));
+        let id = id?;
+        sync_bar_controls(id, launch);
+        *SESSION.lock().unwrap_or_else(|error| error.into_inner()) = Some(id);
+        return controls.recording.then_some(id);
+    }
+    // Classic picker: a record session ends when recording turns off, and a
+    // picker with no stills or recording left closes whatever its purpose.
+    if !controls.recording
+        && let Some(id) = state.cancel_record_picker()
+    {
+        super::shift::set_dragging(false);
+        super::close_session(id);
+    }
+    if !available && let Some(id) = state.cancel_picker() {
+        super::shift::set_dragging(false);
+        super::close_session(id);
+    }
+    None
 }
 
 /// Claims the unified capture bar's place under the menu bar in the overlay
@@ -147,6 +247,18 @@ fn show_purpose(id: u64, purpose: Purpose) {
     }
 }
 
+/// Keeps the visible unified bar's purpose and toolbar visibility in step with
+/// the controller for session `id`.
+pub(super) fn sync_picker_bar(id: u64, purpose: Purpose, launch: Launch) {
+    if let Some(overlays) = super::OVERLAYS.get() {
+        overlays
+            .picker
+            .set_bar_picker_if(id, purpose, launch.shows_toolbar(), move || {
+                super::front().picker_current(id)
+            });
+    }
+}
+
 fn remember_record_kind(kind: RecordKind) {
     toolbar::remember("kind", move |settings| settings.record_kind = kind);
 }
@@ -160,8 +272,12 @@ fn show_scope(id: u64, pick: RecordKind) {
 /// the unified capture bar.
 pub(crate) fn act(action: BarAction) {
     match action {
+        BarAction::Timer(armed) => super::front().arm_timer(armed),
         BarAction::Purpose(purpose) => {
-            if purpose == Purpose::Record && !can_capture() {
+            if purpose == Purpose::Record && !recording_available() {
+                return;
+            }
+            if purpose == Purpose::Shot && !crate::labs::screenshots() {
                 return;
             }
             let mut state = super::front();
@@ -258,12 +374,34 @@ fn chord_step(
 }
 
 pub(super) fn chord(purpose: Purpose) {
-    let can_record = can_capture();
+    let can_record = recording_available();
+    if purpose == Purpose::Record && !can_record {
+        return;
+    }
+    if purpose == Purpose::Shot && !crate::labs::screenshots() {
+        return;
+    }
     let mut state = super::front();
-    match chord_step(&mut state, purpose, can_record, remember_record_kind) {
-        Some(Chord::Scope(id, pick)) => show_scope(id, pick),
-        Some(Chord::Purpose(id)) => show_purpose(id, purpose),
-        None => {}
+    let Some((id, scope)) =
+        chord_step(&mut state, purpose, can_record, remember_record_kind).map(|step| match step {
+            Chord::Scope(id, pick) => (id, Some(pick)),
+            Chord::Purpose(id) => (id, None),
+        })
+    else {
+        return;
+    };
+    let launch_changed = state
+        .picker_set_launch(Launch::Toolbar)
+        .is_some_and(|(changed_id, changed)| changed_id == id && changed);
+    match scope {
+        Some(pick) => {
+            show_scope(id, pick);
+            if launch_changed {
+                sync_picker_bar(id, purpose, Launch::Toolbar);
+            }
+        }
+        None if launch_changed => sync_picker_bar(id, purpose, Launch::Toolbar),
+        None => show_purpose(id, purpose),
     }
 }
 
@@ -271,8 +409,19 @@ pub(super) fn chord(purpose: Purpose) {
 /// the session's `annotate` state allows it, keeping `FRONT` locked while
 /// enqueuing the UI update.
 pub(super) fn flip() {
+    // A recording-only picker has no purpose to flip to; a stills picker
+    // flips only onto Record when recording is available.
+    if !crate::labs::screenshots() {
+        return;
+    }
     let mut state = super::front();
     if let Some((id, purpose)) = state.picker_flip() {
+        if purpose == Purpose::Record && !recording_available() {
+            if let Some(Chord::Purpose(id)) = state.picker_chord(Purpose::Shot, true) {
+                show_purpose(id, Purpose::Shot);
+            }
+            return;
+        }
         show_purpose(id, purpose);
     }
 }
@@ -283,23 +432,35 @@ pub(super) fn capture_full_screen() {
     if super::shift::is_dragging() {
         return;
     }
-    let (purpose, target) = {
+    let (purpose, target, timing, frozen) = {
         let mut state = super::front();
+        let timing = state.timing();
+        let display = super::OVERLAYS
+            .get()
+            .and_then(|o| o.picker.display_target());
+        let target = display
+            .map(|d| d.target)
+            .unwrap_or_else(|| CaptureTarget::Display {
+                at: scrawl_capture::screens::pointer().unwrap_or_default(),
+            });
+        let frozen = state.frozen_pick(target, display);
         let Some((id, purpose)) = state.picker_take_unified() else {
             return;
         };
         super::shift::set_dragging(false);
         dock(None);
-        let target = super::OVERLAYS
-            .get()
-            .and_then(|o| o.picker.display_target());
         super::close_session(id);
-        (purpose, target)
+        (purpose, target, timing, frozen)
     };
-    let target = target.unwrap_or_else(|| CaptureTarget::Display {
-        at: scrawl_capture::screens::pointer().unwrap_or_default(),
-    });
-    super::finish_pick(purpose, target);
+    if purpose == Purpose::Record && !recording_available() {
+        crate::feedback::play(crate::feedback::Tone::Error);
+        return;
+    }
+    if purpose == Purpose::Shot && !crate::labs::screenshots() {
+        crate::feedback::play(crate::feedback::Tone::Error);
+        return;
+    }
+    super::finish_pick(purpose, target, timing, frozen);
 }
 
 /// ⌘⇧6: Annotate. With the unified picker open it hands off on what the picker
@@ -311,7 +472,7 @@ pub(super) fn annotate_shortcut() {
     };
     match open {
         Open::Picker if unified => annotate(false),
-        Open::Nothing if can_capture() => {
+        Open::Nothing if annotate_available() => {
             start(CaptureCommand::Start(CaptureTarget::Pointer));
         }
         _ => {}
@@ -342,7 +503,7 @@ pub(super) fn annotate(from_shift: bool) {
     };
     let aim = {
         let mut state = super::front();
-        if !can_capture() {
+        if !annotate_available() {
             return;
         }
         let Some((id, _)) = state.picker_take_unified() else {
@@ -351,7 +512,7 @@ pub(super) fn annotate(from_shift: bool) {
         super::shift::set_dragging(false);
         dock(None);
         let aim = overlays.picker.annotate_aim();
-        overlays.picker.close_session(id);
+        super::close_session(id);
         aim
     };
     match aim {

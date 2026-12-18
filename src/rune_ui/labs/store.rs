@@ -3,7 +3,7 @@
 //! opens every matching group without changing the saved disclosures.
 
 use rune::{El, Tx, col, row, text};
-use rune_kit::{Button, ButtonVariant, Switch, TextInput};
+use rune_kit::{Button, ButtonVariant, TextInput};
 
 use super::super::Ui;
 use super::super::controls::{self, DESCRIPTION, METRICS, Paint, PushSize, segmented_tx};
@@ -17,9 +17,19 @@ use rune_kit::{Menu, MenuItem, Placement};
 
 /// The search field at the title bar's end.
 pub(in crate::rune_ui) fn search_field(ui: &Ui, p: Paint) -> El {
+    let width = if p.viewport.0 > 0.0 {
+        let panel_w = p.viewport.0 - super::super::sidebar::sidebar_width(p) - 8.0;
+        if panel_w < 380.0 {
+            SEARCH_WIDTH.min((panel_w - 2.0 * controls::page_edge(p)).max(120.0))
+        } else {
+            SEARCH_WIDTH.min((panel_w - 280.0).max(96.0))
+        }
+    } else {
+        SEARCH_WIDTH
+    };
     let mut field = TextInput::new(&ui.lab_store.search)
         .placeholder(tr("Search labs"))
-        .width(Some(SEARCH_WIDTH))
+        .width(Some(width))
         .leading_icon(p.k.glyph.search)
         .on_edit(|ui: &mut Ui| &mut ui.lab_store.search);
     if !ui.lab_store.search.text.is_empty() {
@@ -28,7 +38,7 @@ pub(in crate::rune_ui) fn search_field(ui: &Ui, p: Paint) -> El {
             ui.lab_store.search.clear();
         });
     }
-    field.build(p.k).key("labs-search")
+    field.build(p.k).key("labs-search").shrink().min_w(72.0)
 }
 
 const SEARCH_WIDTH: f32 = 220.0;
@@ -87,7 +97,7 @@ pub(in crate::rune_ui) fn page(ui: &Ui, p: Paint, cx: &rune::Cx<Ui>, layer: &mut
         .iter()
         .filter(|row| store.tab == Tab::Discover || row.on)
         .filter(|row| store.group.is_none_or(|group| row.group == group))
-        .filter(|row| matches(row, query, fold))
+        .filter(|row| matches(row, query, fold, ui.platform.caps.recording_options))
         .filter(|row| !featured_labs.contains(&row.lab))
         .collect();
     if matching.is_empty() {
@@ -157,11 +167,21 @@ fn search_fold() -> rune_kit::search::Fold {
 }
 
 /// Whether `row` matches a search query under Unicode and accent folding.
-fn matches(row: &Row, query: &str, fold: rune_kit::search::Fold) -> bool {
+fn matches(row: &Row, query: &str, fold: rune_kit::search::Fold, options: bool) -> bool {
     let note = row.note.as_deref().unwrap_or("");
     query.is_empty()
-        || super::super::find_popover::matches_lab(super::SearchEntry::from(row), query)
+        || super::super::find_popover::matches_lab(super::SearchEntry::for_card(row, options), query)
         || fold.contains(note, query)
+        // Dev folds the screenshot companions into the Screenshots card, so
+        // searching their own names finds that card too.
+        || (row.lab == super::Lab::Feature(crate::labs::Feature::Screenshots)
+            && crate::dev_build::is_dev_build()
+            && [
+                crate::labs::Feature::ScreenshotAutoClose,
+                crate::labs::Feature::UnifiedCapture,
+            ]
+            .iter()
+            .any(|feature| fold.contains(tr(feature.title()), query)))
 }
 
 /// A heading over its cards, as far apart as a settings section's label
@@ -235,9 +255,8 @@ fn chips(ui: &Ui, p: Paint, rows: &[Row], width: f32, layer: &mut Vec<El>) -> El
     let mut bar = row()
         .key("chips")
         .px(CHIP_BAR_PX)
-        // As much room under the chips as over them, so the first heading
-        // doesn't crowd the row.
-        .py(super::super::list_detail::BODY_TOP)
+        .pt(tune!(p, title_gap, super::super::list_detail::TITLE_GAP))
+        .pb(super::super::list_detail::BODY_TOP)
         .gap(CHIP_GAP)
         .child(chip(p, "chip-all", all, selected.is_none(), None));
     let mut groups = Vec::new();
@@ -358,7 +377,7 @@ fn lab_row(ui: &Ui, p: Paint, entry: &Row, new: bool, featured: bool, layer: &mu
     } else {
         format!("lab-card-{}", lab.id())
     };
-    let switch = Switch::new(entry.on)
+    let switch = controls::switch(entry.on)
         .label(entry.title)
         .hide_label()
         .disabled(entry.locked)
@@ -391,7 +410,7 @@ fn lab_row(ui: &Ui, p: Paint, entry: &Row, new: bool, featured: bool, layer: &mu
         group = group.child(
             col()
                 .key("options")
-                .pl(METRICS.row_px + METRICS.icon_lead)
+                .pl(METRICS.row_px + if p.icons { METRICS.icon_lead } else { 0.0 })
                 .pr(METRICS.row_px)
                 .pb(12.0)
                 .gap(8.0)
@@ -608,19 +627,19 @@ mod search_tests {
     fn matches_accents_sharp_s_and_turkish_i() {
         let card = row("Słownik", "Dictée au café", Some("Schriftgröße"));
         let fold = search_fold();
-        assert!(matches(&card, "slownik", fold));
-        assert!(matches(&card, "cafe", fold));
-        assert!(matches(&card, "ss", fold));
-        assert!(!matches(&card, "słowniki", fold));
+        assert!(matches(&card, "slownik", fold, false));
+        assert!(matches(&card, "cafe", fold, false));
+        assert!(matches(&card, "ss", fold, false));
+        assert!(!matches(&card, "słowniki", fold, false));
 
         let _restore = RestoreLanguage;
         crate::desktop::i18n::apply(Some("tr"));
         let tr_fold = search_fold();
         let tr_dotless = row("Işık", "Parlaklık", None);
         let tr_dotted = row("İstanbul", "Saat dilimi", None);
-        assert!(matches(&tr_dotless, "I", tr_fold));
-        assert!(!matches(&tr_dotted, "I", tr_fold));
-        assert!(matches(&tr_dotted, "İ", tr_fold));
-        assert!(matches(&tr_dotted, "i", tr_fold));
+        assert!(matches(&tr_dotless, "I", tr_fold, false));
+        assert!(!matches(&tr_dotted, "I", tr_fold, false));
+        assert!(matches(&tr_dotted, "İ", tr_fold, false));
+        assert!(matches(&tr_dotted, "i", tr_fold, false));
     }
 }
